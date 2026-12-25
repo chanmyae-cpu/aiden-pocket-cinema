@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.pyo
+*.aidv
+*.mp4
+*.mkv
+*.webm
+*.mov
+.DS_Store
+Thumbs.db
+build/

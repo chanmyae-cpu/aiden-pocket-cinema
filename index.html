@@ -1,0 +1,1241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AIDEN Cinema Studio — Offline ESP32 OLED Vault</title>
+<style>
+  :root {
+    --bg: #08090c;
+    --panel: #101319;
+    --panel-2: #151922;
+    --border: #232938;
+    --text: #e6ebf5;
+    --muted: #8892a8;
+    --accent: #e11d48;
+    --accent-2: #06b6d4;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: radial-gradient(circle at 18% 0%, #17121e 0%, var(--bg) 45%);
+    color: var(--text);
+    font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    min-height: 100vh;
+  }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 22px; border-bottom: 1px solid var(--border);
+    background: rgba(16,19,25,0.88); backdrop-filter: blur(8px);
+    position: sticky; top: 0; z-index: 10; flex-wrap: wrap; gap: 10px;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: var(--accent); box-shadow: 0 0 12px var(--accent);
+  }
+  .brand h1 { font-size: 16px; letter-spacing: 0.14em; margin: 0; text-transform: uppercase; }
+  .brand span { font-size: 11px; color: var(--muted); display: block; letter-spacing: 0.04em; }
+  .badge {
+    font-size: 11px; padding: 4px 10px; border-radius: 999px;
+    border: 1px solid var(--border); color: var(--muted); background: #0c0f14;
+  }
+  .badge.connected { color: #86efac; border-color: #166534; background: #052e16; }
+
+  main {
+    display: grid;
+    grid-template-columns: 1.25fr 1fr;
+    gap: 18px;
+    max-width: 1240px;
+    margin: 18px auto;
+    padding: 0 18px 28px;
+  }
+  @media (max-width: 960px) { main { grid-template-columns: 1fr; } }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 16px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.45);
+  }
+  .card h2 {
+    font-size: 12px; text-transform: uppercase; letter-spacing: 0.1em;
+    color: var(--muted); margin: 0 0 12px; display: flex; justify-content: space-between; align-items: center;
+  }
+
+  .dropzone {
+    border: 1.5px dashed #313b52;
+    border-radius: 12px;
+    padding: 18px;
+    text-align: center;
+    background: #0c0f15;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+    margin-bottom: 14px;
+  }
+  .dropzone:hover, .dropzone.drag {
+    border-color: var(--accent-2);
+    background: #0e1620;
+  }
+  .dropzone strong { color: #fff; }
+  .dropzone small { display: block; color: var(--muted); margin-top: 4px; font-size: 12px; }
+
+  .oled-wrap {
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+    padding: 18px; border-radius: 12px; background: #050608;
+    border: 1px solid #1d2330; position: relative;
+  }
+  .oled-bezel {
+    padding: 12px; border-radius: 10px; background: #030406;
+    border: 2px solid #1f2937;
+    box-shadow: 0 0 32px rgba(6, 182, 212, 0.18);
+    transition: box-shadow 0.1s linear;
+  }
+  canvas#oledPreview {
+    width: 512px; height: 256px; max-width: 100%;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    display: block;
+    background: #000;
+  }
+  .oled-meta {
+    display: flex; justify-content: space-between; width: 100%;
+    font-size: 12px; color: var(--muted); font-family: ui-monospace, Consolas, monospace;
+  }
+  video#srcVideo { display: none; }
+
+  .controls-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; margin-top: 12px;
+  }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field.full { grid-column: 1 / -1; }
+  .field label {
+    font-size: 11px; color: var(--muted); display: flex; justify-content: space-between;
+  }
+  .field label b { color: var(--text); font-weight: 600; font-family: ui-monospace, Consolas, monospace; }
+  input[type="text"], select {
+    background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px;
+    padding: 7px 10px; font-size: 13px; outline: none;
+  }
+  input[type="text"]:focus, select:focus { border-color: var(--accent-2); }
+  input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+
+  .btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  button {
+    border: 1px solid var(--border); border-radius: 8px;
+    background: var(--panel-2); color: var(--text);
+    padding: 8px 13px; font-size: 12.5px; font-weight: 600;
+    cursor: pointer; transition: transform 0.05s, background 0.15s, border-color 0.15s;
+  }
+  button:hover:not(:disabled) { border-color: #3f4b66; background: #1c2230; }
+  button:active:not(:disabled) { transform: translateY(1px); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: #be123c; color: #fff; }
+  button.primary:hover:not(:disabled) { background: #f43f5e; }
+  button.cyan { background: #0e7490; border-color: #155e75; color: #fff; }
+  button.cyan:hover:not(:disabled) { background: #0891b2; }
+  button.danger { background: #450a0a; border-color: #7f1d1d; color: #fca5a5; }
+  button.danger:hover:not(:disabled) { background: #7f1d1d; color: #fff; }
+  button.small { padding: 4px 8px; font-size: 11px; }
+
+  .progress-wrap {
+    margin-top: 12px; background: #090b10; border: 1px solid var(--border);
+    border-radius: 8px; height: 12px; overflow: hidden;
+  }
+  .progress-bar {
+    height: 100%; width: 0%;
+    background: linear-gradient(90deg, var(--accent), var(--accent-2));
+    transition: width 0.08s linear;
+  }
+  .status-line {
+    font-size: 12px; color: var(--muted); margin-top: 6px;
+    font-family: ui-monospace, Consolas, monospace; min-height: 18px;
+  }
+
+  .storage-bar {
+    height: 10px; background: #090b10; border: 1px solid var(--border);
+    border-radius: 999px; overflow: hidden; margin: 6px 0 12px;
+  }
+  .storage-fill {
+    height: 100%; width: 0%;
+    background: linear-gradient(90deg, #06b6d4, #e11d48);
+  }
+  .clip-list { display: flex; flex-direction: column; gap: 8px; max-height: 290px; overflow-y: auto; }
+  .clip-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 9px 11px; border-radius: 9px; background: #0c0f15; border: 1px solid var(--border);
+  }
+  .clip-info strong { font-size: 13px; display: block; color: #fff; }
+  .clip-info small { font-size: 11px; color: var(--muted); font-family: ui-monospace, Consolas, monospace; }
+  .clip-actions { display: flex; gap: 5px; }
+
+  .cheatsheet {
+    margin-top: 14px; padding: 11px 12px; border-radius: 10px;
+    background: #0a0c11; border: 1px solid var(--border); font-size: 11.5px; color: var(--muted);
+    line-height: 1.55;
+  }
+  .cheatsheet code {
+    color: #f8fafc; background: #1a2030; padding: 1px 5px; border-radius: 4px;
+    font-family: ui-monospace, Consolas, monospace;
+  }
+  .log-box {
+    margin-top: 12px; background: #06070a; border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px; height: 115px; overflow-y: auto;
+    font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: #94a3b8;
+    white-space: pre-wrap;
+  }
+  .stack { display: flex; flex-direction: column; gap: 18px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="dot"></div>
+    <div>
+      <h1>AIDEN Cinema Studio</h1>
+      <span>Offline Video Shrinker • Bridge + WebSerial • .aidv v1</span>
+    </div>
+  </div>
+  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+    <select id="portSelect" style="display:none;padding:5px 8px;font-size:12px;"></select>
+    <span class="badge" id="serialBadge">Connecting...</span>
+    <button class="cyan" id="btnConnect">Connect ESP32</button>
+  </div>
+</header>
+
+<main>
+  <!-- LEFT: Video Shrinker & Live OLED Preview -->
+  <div class="card">
+    <h2>
+      <span>1. Local Video Shrinker (In-Memory Only)</span>
+      <span id="estStats" style="font-family:ui-monospace,Consolas,monospace;color:var(--accent-2);">Ready</span>
+    </h2>
+
+    <div class="dropzone" id="dropzone">
+      <input type="file" id="fileInput" accept="video/*,.mp4,.webm,.mov,.mkv,.gif" style="display:none">
+      <strong>Drop any local video file here</strong> or click to browse
+      <small id="fileLabel">Runs purely inside browser memory — nothing is uploaded to the internet.</small>
+    </div>
+
+    <video id="srcVideo" muted playsinline crossorigin="anonymous"></video>
+
+    <div class="oled-wrap">
+      <div class="oled-bezel" id="oledBezel">
+        <canvas id="oledPreview" width="128" height="64"></canvas>
+      </div>
+      <div class="oled-meta">
+        <span id="previewTime">00:00.0 / 00:00.0</span>
+        <span>128×64 SSD1306 • 1-Bit + RGB Ambilight</span>
+      </div>
+      <div class="btn-row" style="margin-top:2px;width:100%;justify-content:center;">
+        <button id="btnPreviewPlay" disabled>Play / Pause Preview</button>
+        <input type="range" id="scrubSlider" min="0" max="10" step="0.05" value="0" style="flex:1;min-width:140px;" disabled>
+      </div>
+    </div>
+
+    <div class="controls-grid">
+      <div class="field">
+        <label>Clip Title (max 15 ASCII)</label>
+        <input type="text" id="clipTitle" maxlength="15" value="MY_CLIP" placeholder="MY_CLIP">
+      </div>
+      <div class="field">
+        <label>Frame Rate</label>
+        <select id="fpsSelect">
+          <option value="12">12 FPS (Longest storage)</option>
+          <option value="15" selected>15 FPS (Balanced)</option>
+          <option value="20">20 FPS (Smooth)</option>
+          <option value="24">24 FPS (Cinema)</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label>Trim Start <b id="lblStart">0.0s</b></label>
+        <input type="range" id="trimStart" min="0" max="10" step="0.1" value="0" disabled>
+      </div>
+      <div class="field">
+        <label>Trim End <b id="lblEnd">10.0s</b></label>
+        <input type="range" id="trimEnd" min="0" max="10" step="0.1" value="10" disabled>
+      </div>
+
+      <div class="field">
+        <label>Crop / Framing</label>
+        <select id="cropMode">
+          <option value="cover" selected>2:1 Full Screen (Cover)</option>
+          <option value="fit">Fit Letterbox</option>
+          <option value="zoom">Center Zoom 1.3×</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Dither Preset</label>
+        <select id="ditherMode">
+          <option value="smooth" selected>Smooth Skin &amp; Low-Light</option>
+          <option value="cinema">Cinema Film (Error Diff.)</option>
+          <option value="anime">Crisp Anime Ink</option>
+          <option value="xray">Night X-Ray (Invert)</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label>Brightness <b id="lblBright">0</b></label>
+        <input type="range" id="brightSlider" min="-60" max="60" step="1" value="0">
+      </div>
+      <div class="field">
+        <label>Contrast <b id="lblContrast">1.20</b></label>
+        <input type="range" id="contrastSlider" min="0.5" max="2.2" step="0.05" value="1.2">
+      </div>
+
+      <div class="field">
+        <label>Gamma <b id="lblGamma">1.10</b></label>
+        <input type="range" id="gammaSlider" min="0.5" max="2.2" step="0.05" value="1.1">
+      </div>
+      <div class="field">
+        <label>Stabilize Deadband <b id="lblDeadband">10</b></label>
+        <input type="range" id="deadbandSlider" min="0" max="32" step="1" value="10">
+      </div>
+
+      <div class="field full">
+        <label>Optional Burned-In Mini Subtitle</label>
+        <input type="text" id="subtitleText" maxlength="28" placeholder="Leave blank for none">
+      </div>
+    </div>
+
+    <div class="btn-row">
+      <button class="primary" id="btnShrinkSend" disabled>Shrink &amp; Send to ESP32</button>
+      <button id="btnSaveAidv" disabled>Save .aidv File</button>
+      <button id="btnLoadAidv">Upload Existing .aidv</button>
+      <input type="file" id="aidvFileInput" accept=".aidv" style="display:none">
+    </div>
+
+    <div class="progress-wrap"><div class="progress-bar" id="progBar"></div></div>
+    <div class="status-line" id="statusLine">Load a local video file to start shrinking.</div>
+  </div>
+
+  <!-- RIGHT: ESP32 Private Vault Manager -->
+  <div class="stack">
+    <div class="card">
+      <h2>
+        <span>2. ESP32 Private Vault (LittleFS)</span>
+        <button class="small" id="btnRefreshVault" disabled>Refresh</button>
+      </h2>
+      <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted);font-family:ui-monospace,Consolas,monospace;">
+        <span>Flash Used</span>
+        <span id="storageText">— / — KB</span>
+      </div>
+      <div class="storage-bar"><div class="storage-fill" id="storageFill"></div></div>
+
+      <div class="clip-list" id="clipList">
+        <div style="color:var(--muted);font-size:12px;padding:12px;text-align:center;">
+          Auto-connects via local USB bridge (works in Brave!) or click Connect ESP32 (WebSerial in Chrome/Edge).
+        </div>
+      </div>
+
+      <div class="btn-row" style="margin-top:12px;">
+        <button class="danger" id="btnWipeVault" disabled>Wipe Entire Vault</button>
+      </div>
+
+      <div class="cheatsheet">
+        <strong style="color:#fff;">Stealth ESP32 Controls</strong><br>
+        • Hidden Unlock: Open <code>About</code> → press <code>UP</code> <code>DOWN</code> <code>UP</code> <code>RIGHT</code><br>
+        • Vault Menu: <code>OK</code> Play/Resume · <code>RIGHT</code> Options/Delete · <code>LEFT</code> Lock<br>
+        • Video Player: <code>LEFT</code> <strong>Instant Boss-Key</strong> (jumps to live 2.4G Scanner &amp; kills LED)<br>
+        • Player Extras: <code>OK</code> Pause · <code>RIGHT</code> +5s · <code>DOWN</code> Speed · <code>UP</code> Stealth/LED/Invert
+      </div>
+
+      <div class="log-box" id="logBox">AIDEN Cinema Studio ready (dual-mode: USB Bridge + WebSerial).</div>
+    </div>
+  </div>
+</main>
+
+<script>
+(() => {
+  const WIDTH = 128, HEIGHT = 64, FRAME_BYTES = 1024;
+  const KF_INTERVAL = 15;
+  const BAUD = 921600;
+  const BAYER4 = [
+     0,  8,  2, 10,
+    12,  4, 14,  6,
+     3, 11,  1,  9,
+    15,  7, 13,  5
+  ];
+
+  // Offscreen work canvas
+  const workCanvas = document.createElement('canvas');
+  workCanvas.width = WIDTH;
+  workCanvas.height = HEIGHT;
+  const workCtx = workCanvas.getContext('2d', { willReadFrequently: true });
+
+  // Preview canvas
+  const prevCanvas = document.getElementById('oledPreview');
+  const prevCtx = prevCanvas.getContext('2d');
+  const prevImg = prevCtx.createImageData(WIDTH, HEIGHT);
+  const bezel = document.getElementById('oledBezel');
+
+  const srcVideo = document.getElementById('srcVideo');
+  const dropzone = document.getElementById('dropzone');
+  const fileInput = document.getElementById('fileInput');
+  const aidvFileInput = document.getElementById('aidvFileInput');
+  const fileLabel = document.getElementById('fileLabel');
+  const scrubSlider = document.getElementById('scrubSlider');
+  const trimStart = document.getElementById('trimStart');
+  const trimEnd = document.getElementById('trimEnd');
+  const lblStart = document.getElementById('lblStart');
+  const lblEnd = document.getElementById('lblEnd');
+  const lblBright = document.getElementById('lblBright');
+  const lblContrast = document.getElementById('lblContrast');
+  const lblGamma = document.getElementById('lblGamma');
+  const lblDeadband = document.getElementById('lblDeadband');
+  const previewTime = document.getElementById('previewTime');
+  const estStats = document.getElementById('estStats');
+  const progBar = document.getElementById('progBar');
+  const statusLine = document.getElementById('statusLine');
+  const logBox = document.getElementById('logBox');
+  const serialBadge = document.getElementById('serialBadge');
+  const portSelect = document.getElementById('portSelect');
+  const storageText = document.getElementById('storageText');
+  const storageFill = document.getElementById('storageFill');
+  const clipList = document.getElementById('clipList');
+
+  const btnConnect = document.getElementById('btnConnect');
+  const btnRefreshVault = document.getElementById('btnRefreshVault');
+  const btnWipeVault = document.getElementById('btnWipeVault');
+  const btnPreviewPlay = document.getElementById('btnPreviewPlay');
+  const btnShrinkSend = document.getElementById('btnShrinkSend');
+  const btnSaveAidv = document.getElementById('btnSaveAidv');
+  const btnLoadAidv = document.getElementById('btnLoadAidv');
+
+  let videoLoaded = false;
+  let lastPrevLuma = new Float32Array(WIDTH * HEIGHT);
+  let lastBinaryPrev = new Uint8Array(WIDTH * HEIGHT);
+  let previewRaf = null;
+
+  // Dual transport state: 'none' | 'bridge' | 'webserial'
+  let transportMode = 'none';
+  let bridgeBase = '';
+  let activePortName = '';
+
+  // WebSerial state
+  let port = null;
+  let reader = null;
+  let writer = null;
+  let rxQueue = new Uint8Array(0);
+  let rxWaiters = [];
+  let serialBusy = false;
+
+  const textEnc = new TextEncoder();
+  const textDec = new TextDecoder();
+
+  function log(msg) {
+    const ts = new Date().toTimeString().slice(0, 8);
+    logBox.textContent += `\n[${ts}] ${msg}`;
+    logBox.scrollTop = logBox.scrollHeight;
+  }
+
+  function setStatus(msg, pct = null) {
+    statusLine.textContent = msg;
+    if (pct !== null) progBar.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+  }
+
+  function fmtTime(sec) {
+    if (!isFinite(sec) || sec < 0) sec = 0;
+    const m = Math.floor(sec / 60);
+    const s = (sec % 60).toFixed(1).padStart(4, '0');
+    return `${String(m).padStart(2, '0')}:${s}`;
+  }
+
+  function sanitizeFilename(title) {
+    const clean = (title || 'clip').toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 20);
+    return (clean || 'clip') + '.aidv';
+  }
+
+  // ============================================================
+  // Video Loading & Live Preview Pipeline
+  // ============================================================
+  let currentObjUrl = null;
+
+  function loadVideoFile(file) {
+    if (!file) return;
+    if (currentObjUrl) URL.revokeObjectURL(currentObjUrl);
+    currentObjUrl = URL.createObjectURL(file);
+    srcVideo.src = currentObjUrl;
+    srcVideo.load();
+    fileLabel.textContent = `${file.name} (${(file.size / 1048576).toFixed(1)} MB) — local memory only`;
+    const base = file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9 _-]+/g, '').slice(0, 15).trim();
+    if (base) document.getElementById('clipTitle').value = base.toUpperCase();
+    log(`Loaded local file: ${file.name}`);
+  }
+
+  srcVideo.addEventListener('loadedmetadata', () => {
+    videoLoaded = true;
+    const dur = srcVideo.duration || 10;
+    scrubSlider.max = dur; scrubSlider.value = 0; scrubSlider.disabled = false;
+    trimStart.max = dur; trimStart.value = 0; trimStart.disabled = false;
+    trimEnd.max = dur; trimEnd.value = Math.min(dur, 60); trimEnd.disabled = false;
+    lblStart.textContent = `${Number(trimStart.value).toFixed(1)}s`;
+    lblEnd.textContent = `${Number(trimEnd.value).toFixed(1)}s`;
+    btnPreviewPlay.disabled = false;
+    btnSaveAidv.disabled = false;
+    // Always enabled once a video is loaded: clicking auto-connects Bridge or WebSerial
+    btnShrinkSend.disabled = false;
+    updateEstStats();
+    srcVideo.currentTime = 0;
+    setTimeout(() => renderFramePreview(false), 60);
+    setStatus(`Video ready: ${srcVideo.videoWidth}×${srcVideo.videoHeight}, ${dur.toFixed(1)}s`);
+  });
+
+  dropzone.addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', e => loadVideoFile(e.target.files[0]));
+  dropzone.addEventListener('dragover', e => { e.preventDefault(); dropzone.classList.add('drag'); });
+  dropzone.addEventListener('dragleave', () => dropzone.classList.remove('drag'));
+  dropzone.addEventListener('drop', e => {
+    e.preventDefault(); dropzone.classList.remove('drag');
+    if (e.dataTransfer.files[0]) loadVideoFile(e.dataTransfer.files[0]);
+  });
+
+  function updateEstStats() {
+    const start = Number(trimStart.value);
+    const end = Math.max(start + 0.2, Number(trimEnd.value));
+    const fps = Number(document.getElementById('fpsSelect').value);
+    const dur = end - start;
+    const frames = Math.round(dur * fps);
+    estStats.textContent = `${dur.toFixed(1)}s • ${frames} frames @ ${fps}fps`;
+  }
+
+  ['brightSlider','contrastSlider','gammaSlider','deadbandSlider','cropMode','ditherMode','fpsSelect','subtitleText']
+    .forEach(id => {
+      document.getElementById(id).addEventListener('input', () => {
+        lblBright.textContent = document.getElementById('brightSlider').value;
+        lblContrast.textContent = Number(document.getElementById('contrastSlider').value).toFixed(2);
+        lblGamma.textContent = Number(document.getElementById('gammaSlider').value).toFixed(2);
+        lblDeadband.textContent = document.getElementById('deadbandSlider').value;
+        updateEstStats();
+        if (videoLoaded) renderFramePreview(false);
+      });
+    });
+
+  trimStart.addEventListener('input', () => {
+    if (Number(trimStart.value) >= Number(trimEnd.value)) {
+      trimEnd.value = Math.min(Number(trimEnd.max), Number(trimStart.value) + 0.5);
+    }
+    lblStart.textContent = `${Number(trimStart.value).toFixed(1)}s`;
+    lblEnd.textContent = `${Number(trimEnd.value).toFixed(1)}s`;
+    updateEstStats();
+    if (videoLoaded && srcVideo.paused) srcVideo.currentTime = Number(trimStart.value);
+  });
+  trimEnd.addEventListener('input', () => {
+    if (Number(trimEnd.value) <= Number(trimStart.value)) {
+      trimStart.value = Math.max(0, Number(trimEnd.value) - 0.5);
+    }
+    lblStart.textContent = `${Number(trimStart.value).toFixed(1)}s`;
+    lblEnd.textContent = `${Number(trimEnd.value).toFixed(1)}s`;
+    updateEstStats();
+  });
+
+  scrubSlider.addEventListener('input', () => {
+    if (!videoLoaded) return;
+    srcVideo.currentTime = Number(scrubSlider.value);
+  });
+  srcVideo.addEventListener('seeked', () => {
+    if (videoLoaded) renderFramePreview(false);
+  });
+
+  btnPreviewPlay.addEventListener('click', () => {
+    if (!videoLoaded) return;
+    if (srcVideo.paused) {
+      srcVideo.play();
+      const loop = () => {
+        if (srcVideo.paused || srcVideo.ended) return;
+        scrubSlider.value = srcVideo.currentTime;
+        renderFramePreview(true);
+        previewRaf = requestAnimationFrame(loop);
+      };
+      previewRaf = requestAnimationFrame(loop);
+    } else {
+      srcVideo.pause();
+      if (previewRaf) cancelAnimationFrame(previewRaf);
+    }
+  });
+
+  function processCurrentVideoFrame(useTemporal) {
+    const cropMode = document.getElementById('cropMode').value;
+    const ditherMode = document.getElementById('ditherMode').value;
+    const bright = Number(document.getElementById('brightSlider').value);
+    const contrast = Number(document.getElementById('contrastSlider').value);
+    const gamma = Number(document.getElementById('gammaSlider').value);
+    const deadband = Number(document.getElementById('deadbandSlider').value);
+    const subtitle = document.getElementById('subtitleText').value.trim();
+
+    workCtx.fillStyle = '#000';
+    workCtx.fillRect(0, 0, WIDTH, HEIGHT);
+
+    const vw = srcVideo.videoWidth || WIDTH;
+    const vh = srcVideo.videoHeight || HEIGHT;
+    const targetAspect = WIDTH / HEIGHT;
+    const srcAspect = vw / vh;
+
+    let sx = 0, sy = 0, sw = vw, sh = vh;
+    let dx = 0, dy = 0, dw = WIDTH, dh = HEIGHT;
+
+    if (cropMode === 'cover' || cropMode === 'zoom') {
+      if (srcAspect > targetAspect) {
+        sw = vh * targetAspect;
+        sx = (vw - sw) / 2;
+      } else {
+        sh = vw / targetAspect;
+        sy = (vh - sh) / 2;
+      }
+      if (cropMode === 'zoom') {
+        const nw = sw / 1.3, nh = sh / 1.3;
+        sx += (sw - nw) / 2;
+        sy += (sh - nh) / 2;
+        sw = nw; sh = nh;
+      }
+    } else {
+      if (srcAspect > targetAspect) {
+        dh = WIDTH / srcAspect;
+        dy = (HEIGHT - dh) / 2;
+      } else {
+        dw = HEIGHT * srcAspect;
+        dx = (WIDTH - dw) / 2;
+      }
+    }
+
+    workCtx.drawImage(srcVideo, sx, sy, sw, sh, dx, dy, dw, dh);
+
+    if (subtitle) {
+      workCtx.font = 'bold 9px sans-serif';
+      workCtx.textAlign = 'center';
+      workCtx.fillStyle = 'rgba(0,0,0,0.85)';
+      workCtx.fillRect(2, HEIGHT - 12, WIDTH - 4, 11);
+      workCtx.fillStyle = '#fff';
+      workCtx.fillText(subtitle, WIDTH / 2, HEIGHT - 3, WIDTH - 6);
+    }
+
+    const rgba = workCtx.getImageData(0, 0, WIDTH, HEIGHT).data;
+    const nPix = WIDTH * HEIGHT;
+    const luma = new Float32Array(nPix);
+    let sumR = 0, sumG = 0, sumB = 0;
+
+    for (let i = 0; i < nPix; i++) {
+      const r = rgba[i * 4], g = rgba[i * 4 + 1], b = rgba[i * 4 + 2];
+      sumR += r; sumG += g; sumB += b;
+      let y = 0.299 * r + 0.587 * g + 0.114 * b;
+      y = (y - 128) * contrast + 128 + bright;
+      y = Math.max(0, Math.min(255, y));
+      y = 255 * Math.pow(y / 255, 1 / gamma);
+      if (ditherMode === 'xray') y = 255 - y;
+      luma[i] = y;
+    }
+
+    const avgR = Math.min(255, Math.round((sumR / nPix) * 1.4));
+    const avgG = Math.min(255, Math.round((sumG / nPix) * 1.4));
+    const avgB = Math.min(255, Math.round((sumB / nPix) * 1.4));
+    const bin = new Uint8Array(nPix);
+
+    if (ditherMode === 'smooth' || ditherMode === 'xray') {
+      for (let y = 0; y < HEIGHT; y++) {
+        for (let x = 0; x < WIDTH; x++) {
+          const i = y * WIDTH + x;
+          const v = luma[i];
+          if (useTemporal && deadband > 0 && Math.abs(v - lastPrevLuma[i]) < deadband) {
+            bin[i] = lastBinaryPrev[i];
+          } else {
+            const thresh = (BAYER4[(y & 3) * 4 + (x & 3)] + 0.5) * 16;
+            bin[i] = v > thresh ? 1 : 0;
+            lastPrevLuma[i] = v;
+            lastBinaryPrev[i] = bin[i];
+          }
+        }
+      }
+    } else if (ditherMode === 'cinema') {
+      const err = new Float32Array(luma);
+      for (let y = 0; y < HEIGHT; y++) {
+        for (let x = 0; x < WIDTH; x++) {
+          const i = y * WIDTH + x;
+          const oldVal = err[i];
+          const newVal = oldVal >= 128 ? 255 : 0;
+          bin[i] = newVal ? 1 : 0;
+          const e = (oldVal - newVal) / 8;
+          if (x + 1 < WIDTH) err[i + 1] += e;
+          if (x + 2 < WIDTH) err[i + 2] += e;
+          if (y + 1 < HEIGHT) {
+            if (x > 0) err[i + WIDTH - 1] += e;
+            err[i + WIDTH] += e;
+            if (x + 1 < WIDTH) err[i + WIDTH + 1] += e;
+          }
+          if (y + 2 < HEIGHT) err[i + WIDTH * 2] += e;
+        }
+      }
+    } else {
+      for (let y = 0; y < HEIGHT; y++) {
+        for (let x = 0; x < WIDTH; x++) {
+          const i = y * WIDTH + x;
+          const c = luma[i];
+          const l = x > 0 ? luma[i - 1] : c;
+          const r = x < WIDTH - 1 ? luma[i + 1] : c;
+          const u = y > 0 ? luma[i - WIDTH] : c;
+          const d = y < HEIGHT - 1 ? luma[i + WIDTH] : c;
+          const sharp = c * 1.8 - (l + r + u + d) * 0.2;
+          const thresh = 118 + (BAYER4[(y & 3) * 4 + (x & 3)] - 7.5) * 3;
+          bin[i] = sharp > thresh ? 1 : 0;
+        }
+      }
+    }
+
+    const packed = new Uint8Array(FRAME_BYTES);
+    for (let y = 0; y < HEIGHT; y++) {
+      const page = y >> 3;
+      const mask = 1 << (y & 7);
+      const rowOff = y * WIDTH;
+      const pageOff = page * WIDTH;
+      for (let x = 0; x < WIDTH; x++) {
+        if (bin[rowOff + x]) packed[pageOff + x] |= mask;
+      }
+    }
+    return { packed, rgb: [avgR, avgG, avgB], bin };
+  }
+
+  function paintPreview(bin, rgb) {
+    const data = prevImg.data;
+    for (let i = 0; i < WIDTH * HEIGHT; i++) {
+      const on = bin[i] ? 255 : 0;
+      data[i * 4]     = on ? 226 : 0;
+      data[i * 4 + 1] = on ? 245 : 0;
+      data[i * 4 + 2] = on ? 255 : 0;
+      data[i * 4 + 3] = 255;
+    }
+    prevCtx.putImageData(prevImg, 0, 0);
+    bezel.style.boxShadow = `0 0 34px rgba(${rgb[0]},${rgb[1]},${rgb[2]},0.45)`;
+  }
+
+  function renderFramePreview(useTemporal) {
+    const res = processCurrentVideoFrame(useTemporal);
+    paintPreview(res.bin, res.rgb);
+    previewTime.textContent = `${fmtTime(srcVideo.currentTime)} / ${fmtTime(srcVideo.duration)}`;
+  }
+
+  // ============================================================
+  // .aidv v1 Encoder (byte-identical to aidv_codec.py & ESP32 C++)
+  // ============================================================
+  function encodeRle(diff) {
+    const out = [];
+    let i = 0;
+    while (i < FRAME_BYTES) {
+      const b = diff[i];
+      if (b === 0) {
+        let run = 1;
+        while (i + run < FRAME_BYTES && diff[i + run] === 0 && run < 128) run++;
+        out.push(run - 1);
+        i += run;
+        continue;
+      }
+      let run = 1;
+      while (i + run < FRAME_BYTES && diff[i + run] === b && run < 65) run++;
+      if (run >= 2) {
+        out.push(0x80 + (run - 2));
+        out.push(b);
+        i += run;
+        continue;
+      }
+      const litStart = i;
+      i++;
+      while (i < FRAME_BYTES && (i - litStart) < 64) {
+        const cur = diff[i];
+        if (cur === 0) break;
+        if (i + 1 < FRAME_BYTES && diff[i + 1] === cur) break;
+        i++;
+      }
+      const litLen = i - litStart;
+      out.push(0xC0 + (litLen - 1));
+      for (let k = litStart; k < i; k++) out.push(diff[k]);
+    }
+    if (out.length >= FRAME_BYTES) return { isRaw: true, payload: diff };
+    return { isRaw: false, payload: new Uint8Array(out) };
+  }
+
+  function seekVideo(t) {
+    return new Promise(resolve => {
+      if (Math.abs(srcVideo.currentTime - t) < 0.008) { resolve(); return; }
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        srcVideo.removeEventListener('seeked', finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, 1200);
+      srcVideo.addEventListener('seeked', finish);
+      srcVideo.currentTime = t;
+    });
+  }
+
+  async function encodeTrimmedVideo() {
+    srcVideo.pause();
+    const start = Number(trimStart.value);
+    const end = Math.max(start + 0.2, Number(trimEnd.value));
+    const fps = Number(document.getElementById('fpsSelect').value);
+    const title = (document.getElementById('clipTitle').value || 'CLIP').slice(0, 15);
+    const totalFrames = Math.max(1, Math.round((end - start) * fps));
+
+    lastPrevLuma.fill(-999);
+    lastBinaryPrev.fill(0);
+
+    const packets = [];
+    let totalBytes = 32;
+    const prev = new Uint8Array(FRAME_BYTES);
+    const diff = new Uint8Array(FRAME_BYTES);
+
+    for (let f = 0; f < totalFrames; f++) {
+      const t = start + (f / fps);
+      await seekVideo(Math.min(Math.max(0, srcVideo.duration - 0.02), t));
+      const { packed, rgb, bin } = processCurrentVideoFrame(true);
+      paintPreview(bin, rgb);
+
+      const isKey = (f % KF_INTERVAL === 0);
+      if (isKey) {
+        diff.set(packed);
+      } else {
+        for (let i = 0; i < FRAME_BYTES; i++) diff[i] = packed[i] ^ prev[i];
+      }
+
+      const { isRaw, payload } = encodeRle(diff);
+      const flags = (isKey ? 0x01 : 0) | (isRaw ? 0x02 : 0);
+      const pkt = new Uint8Array(6 + payload.length);
+      pkt[0] = flags;
+      pkt[1] = rgb[0];
+      pkt[2] = rgb[1];
+      pkt[3] = rgb[2];
+      pkt[4] = payload.length & 0xFF;
+      pkt[5] = (payload.length >> 8) & 0xFF;
+      pkt.set(payload, 6);
+      packets.push(pkt);
+      totalBytes += pkt.length;
+      prev.set(packed);
+
+      if (f % 3 === 0 || f === totalFrames - 1) {
+        const pct = ((f + 1) * 100) / totalFrames;
+        const ratio = ((totalBytes / ((f + 1) * FRAME_BYTES)) * 100).toFixed(1);
+        setStatus(`Shrinking frame ${f + 1}/${totalFrames} • ${(totalBytes / 1024).toFixed(1)} KB (${ratio}% of raw)`, pct);
+      }
+    }
+
+    const blob = new Uint8Array(totalBytes);
+    const dv = new DataView(blob.buffer);
+    blob[0] = 0x41; blob[1] = 0x49; blob[2] = 0x44; blob[3] = 0x56;
+    blob[4] = 1;
+    blob[5] = fps;
+    dv.setUint16(6, WIDTH, true);
+    dv.setUint16(8, HEIGHT, true);
+    dv.setUint32(10, totalFrames, true);
+    dv.setUint16(14, KF_INTERVAL, true);
+    blob.set(textEnc.encode(title).slice(0, 15), 16);
+
+    let off = 32;
+    for (const pkt of packets) {
+      blob.set(pkt, off);
+      off += pkt.length;
+    }
+
+    const ratio = ((totalBytes / (totalFrames * FRAME_BYTES)) * 100).toFixed(1);
+    log(`Encoded "${title}": ${totalFrames}f @ ${fps}fps -> ${(totalBytes / 1024).toFixed(1)} KB (${ratio}% of raw)`);
+    return { filename: sanitizeFilename(title), bytes: blob };
+  }
+
+  // ============================================================
+  // Transport 1: Local Python USB Bridge (works in Brave!)
+  // ============================================================
+  async function fetchWithTimeout(url, opts = {}, timeoutMs = 1500) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...opts, signal: ctrl.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function tryConnectBridge(silent = false) {
+    const candidates = [];
+    if (location.hostname === '127.0.0.1' || location.hostname === 'localhost') {
+      candidates.push(location.origin);
+    }
+    if (!candidates.includes('http://127.0.0.1:8765')) {
+      candidates.push('http://127.0.0.1:8765');
+    }
+
+    for (const base of candidates) {
+      try {
+        const res = await fetchWithTimeout(`${base}/api/ports`, {}, 900);
+        if (!res.ok) continue;
+        const data = await res.json();
+        if (!data.ok) continue;
+
+        bridgeBase = base;
+        transportMode = 'bridge';
+        portSelect.innerHTML = '';
+        for (const p of (data.ports || [])) {
+          const opt = document.createElement('option');
+          opt.value = p.device;
+          opt.textContent = `${p.device} (${p.description.slice(0, 22)})`;
+          portSelect.appendChild(opt);
+        }
+        if (data.ports && data.ports.length) {
+          portSelect.style.display = 'inline-block';
+          activePortName = data.default || data.ports[0].device;
+          portSelect.value = activePortName;
+        }
+        serialBadge.textContent = `ESP32 Bridge • ${activePortName || 'No COM'}`;
+        serialBadge.classList.add('connected');
+        btnConnect.textContent = 'Bridge Active';
+        btnRefreshVault.disabled = false;
+        btnWipeVault.disabled = false;
+        log(`Connected to Local USB Bridge at ${bridgeBase} (port: ${activePortName || 'none'}).`);
+        if (activePortName) await refreshVault();
+        return true;
+      } catch (_) {}
+    }
+
+    if (!silent) {
+      serialBadge.textContent = 'ESP32 Disconnected';
+      serialBadge.classList.remove('connected');
+      btnConnect.textContent = 'Connect ESP32';
+    }
+    return false;
+  }
+
+  portSelect.addEventListener('change', () => {
+    activePortName = portSelect.value;
+    serialBadge.textContent = `ESP32 Bridge • ${activePortName}`;
+    refreshVault();
+  });
+
+  // ============================================================
+  // Transport 2: Browser WebSerial Fallback (Chrome / Edge)
+  // ============================================================
+  function appendRx(chunk) {
+    const merged = new Uint8Array(rxQueue.length + chunk.length);
+    merged.set(rxQueue, 0);
+    merged.set(chunk, rxQueue.length);
+    rxQueue = merged;
+    while (rxWaiters.length) rxWaiters.shift()();
+  }
+
+  async function pumpSerialReads() {
+    while (port && reader) {
+      try {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value && value.length) appendRx(value);
+      } catch (e) {
+        log(`Serial read ended: ${e.message}`);
+        break;
+      }
+    }
+  }
+
+  function waitRx(timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        rxWaiters = rxWaiters.filter(w => w !== onData);
+        reject(new Error('Serial timeout'));
+      }, timeoutMs);
+      function onData() { clearTimeout(timer); resolve(); }
+      rxWaiters.push(onData);
+    });
+  }
+
+  async function readLine(timeoutMs = 2500) {
+    const deadline = performance.now() + timeoutMs;
+    while (true) {
+      const nl = rxQueue.indexOf(10);
+      if (nl !== -1) {
+        const lineBytes = rxQueue.slice(0, nl);
+        rxQueue = rxQueue.slice(nl + 1);
+        return textDec.decode(lineBytes).replace(/\r/g, '').trim();
+      }
+      const rem = deadline - performance.now();
+      if (rem <= 0) throw new Error('Timeout waiting for ESP32 reply');
+      await waitRx(rem);
+    }
+  }
+
+  async function wsSendCmd(cmd, expectPrefix = null, timeoutMs = 3000) {
+    rxQueue = new Uint8Array(0);
+    await writer.write(textEnc.encode(cmd + '\n'));
+    const deadline = performance.now() + timeoutMs;
+    while (true) {
+      const rem = deadline - performance.now();
+      if (rem <= 0) throw new Error(`No reply for ${cmd}`);
+      const line = await readLine(rem);
+      if (!line) continue;
+      if (!expectPrefix || line.startsWith(expectPrefix) || line.startsWith('ERR ')) return line;
+    }
+  }
+
+  async function connectWebSerial() {
+    if (!('serial' in navigator)) {
+      const msg = 'Brave/Firefox blocks WebSerial. Run start_studio.bat to use the local USB bridge (works in Brave!), or open this page in Chrome/Edge.';
+      log(msg);
+      setStatus(msg);
+      alert(msg);
+      return false;
+    }
+    try {
+      port = await navigator.serial.requestPort();
+      await port.open({ baudRate: BAUD });
+      try { await port.setSignals({ dataTerminalReady: false, requestToSend: false }); } catch (_) {}
+      reader = port.readable.getReader();
+      writer = port.writable.getWriter();
+      pumpSerialReads();
+
+      // Upgraded 12-attempt handshake to survive CP210x reset on open
+      let pong = '';
+      for (let attempt = 0; attempt < 12; attempt++) {
+        try {
+          pong = await wsSendCmd('AIDV_PING', 'AIDV_PONG', 650);
+          if (pong === 'AIDV_PONG') break;
+        } catch (_) {}
+      }
+      if (pong !== 'AIDV_PONG') throw new Error('ESP32 did not reply AIDV_PONG');
+
+      transportMode = 'webserial';
+      serialBadge.textContent = 'WebSerial • 921600';
+      serialBadge.classList.add('connected');
+      btnConnect.textContent = 'Connected';
+      btnRefreshVault.disabled = false;
+      btnWipeVault.disabled = false;
+      log('Connected via WebSerial @ 921600 baud.');
+      await refreshVault();
+      return true;
+    } catch (e) {
+      log(`WebSerial connect error: ${e.message}`);
+      setStatus(`Connection failed: ${e.message}`);
+      port = null;
+      return false;
+    }
+  }
+
+  async function ensureConnected() {
+    if (transportMode === 'bridge' && activePortName) return true;
+    if (transportMode === 'webserial' && port) return true;
+    if (await tryConnectBridge(false)) return true;
+    return await connectWebSerial();
+  }
+
+  // ============================================================
+  // Unified Vault Actions (Bridge or WebSerial)
+  // ============================================================
+  function renderVaultInfo(info) {
+    const usedKB = (info.used / 1024).toFixed(1);
+    const totKB = (info.total / 1024).toFixed(1);
+    const pct = info.total > 0 ? (info.used * 100) / info.total : 0;
+    storageText.textContent = `${usedKB} / ${totKB} KB (${pct.toFixed(0)}%)`;
+    storageFill.style.width = `${Math.min(100, pct)}%`;
+
+    clipList.innerHTML = '';
+    if (!info.files || !info.files.length) {
+      clipList.innerHTML = '<div style="color:var(--muted);font-size:12px;padding:12px;text-align:center;">Vault is empty.</div>';
+      return;
+    }
+    for (const f of info.files) {
+      const dur = f.fps > 0 ? (f.frames / f.fps).toFixed(1) : '?';
+      const row = document.createElement('div');
+      row.className = 'clip-item';
+      row.innerHTML = `
+        <div class="clip-info">
+          <strong>${f.title || f.name}</strong>
+          <small>${f.name} • ${(f.size / 1024).toFixed(1)} KB • ${dur}s @ ${f.fps}fps</small>
+        </div>
+        <div class="clip-actions">
+          <button class="small cyan">Play</button>
+          <button class="small danger">Del</button>
+        </div>
+      `;
+      const [playBtn, delBtn] = row.querySelectorAll('button');
+      playBtn.onclick = () => playVaultClip(f.name, f.title);
+      delBtn.onclick = () => deleteVaultClip(f.name);
+      clipList.appendChild(row);
+    }
+  }
+
+  async function refreshVault() {
+    if (serialBusy || transportMode === 'none') return;
+    serialBusy = true;
+    try {
+      let info;
+      if (transportMode === 'bridge') {
+        const res = await fetch(`${bridgeBase}/api/info?port=${encodeURIComponent(activePortName)}`);
+        info = await res.json();
+      } else {
+        const resp = await wsSendCmd('AIDV_INFO', '{', 3000);
+        info = JSON.parse(resp);
+      }
+      if (!info.ok) throw new Error(info.error || 'Vault error');
+      renderVaultInfo(info);
+      log(`Vault synced: ${info.files.length} clip(s), ${(info.used/1024).toFixed(1)}/${(info.total/1024).toFixed(1)} KB used.`);
+    } catch (e) {
+      log(`Vault sync error: ${e.message}`);
+    }
+    serialBusy = false;
+  }
+
+  async function playVaultClip(name, title) {
+    if (serialBusy) return;
+    serialBusy = true;
+    try {
+      if (transportMode === 'bridge') {
+        const res = await fetch(`${bridgeBase}/api/play?port=${encodeURIComponent(activePortName)}&name=${encodeURIComponent(name)}`, { method: 'POST' });
+        const d = await res.json();
+        if (!d.ok) throw new Error(d.reply || d.error);
+      } else {
+        await wsSendCmd(`AIDV_PLAY ${name}`, null, 2000);
+      }
+      log(`Playing "${title || name}" on OLED.`);
+      setStatus(`Playing "${title || name}" on OLED!`);
+    } catch (e) { log(`Play err: ${e.message}`); }
+    serialBusy = false;
+  }
+
+  async function deleteVaultClip(name) {
+    if (serialBusy) return;
+    serialBusy = true;
+    try {
+      if (transportMode === 'bridge') {
+        const res = await fetch(`${bridgeBase}/api/delete?port=${encodeURIComponent(activePortName)}&name=${encodeURIComponent(name)}`, { method: 'POST' });
+        const d = await res.json();
+        if (!d.ok) throw new Error(d.reply || d.error);
+      } else {
+        await wsSendCmd(`AIDV_DEL ${name}`, null, 2000);
+      }
+      log(`Deleted ${name}.`);
+    } catch (e) { log(`Del err: ${e.message}`); }
+    serialBusy = false;
+    await refreshVault();
+  }
+
+  async function uploadAidvBytes(filename, bytes) {
+    if (!(await ensureConnected())) return;
+    if (serialBusy) return;
+    serialBusy = true;
+    try {
+      if (transportMode === 'bridge') {
+        setStatus(`Uploading ${filename} (${(bytes.length / 1024).toFixed(1)} KB) via USB Bridge...`, 50);
+        const res = await fetch(
+          `${bridgeBase}/api/upload?port=${encodeURIComponent(activePortName)}&name=${encodeURIComponent(filename)}`,
+          { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes }
+        );
+        const d = await res.json();
+        if (!d.ok) throw new Error(d.error || 'Bridge upload failed');
+        setStatus(`Uploaded ${d.name} (${(d.bytes / 1024).toFixed(1)} KB) in ${d.elapsed}s!`, 100);
+        log(`Uploaded ${d.name} via USB Bridge in ${d.elapsed}s.`);
+      } else {
+        setStatus(`Starting upload ${filename} (${(bytes.length / 1024).toFixed(1)} KB)...`, 0);
+        const rBegin = await wsSendCmd(`AIDV_BEGIN ${filename} ${bytes.length}`, null, 3000);
+        if (rBegin !== 'READY') throw new Error(`Begin rejected: ${rBegin}`);
+        const CHUNK = 1024;
+        let sent = 0;
+        while (sent < bytes.length) {
+          const end = Math.min(bytes.length, sent + CHUNK);
+          const slice = bytes.slice(sent, end);
+          let sum = 0;
+          for (let i = 0; i < slice.length; i++) sum = (sum + slice[i]) & 0xFFFF;
+          let acked = false;
+          for (let tries = 0; tries < 3; tries++) {
+            rxQueue = new Uint8Array(0);
+            await writer.write(textEnc.encode(`AIDV_CHUNK ${slice.length} ${sum}\n`));
+            await writer.write(slice);
+            const reply = await readLine(3000);
+            if (reply === 'ACK') { acked = true; break; }
+          }
+          if (!acked) throw new Error(`Chunk upload failed at ${sent}`);
+          sent = end;
+          setStatus(`Uploading ${filename}: ${(sent / 1024).toFixed(1)} / ${(bytes.length / 1024).toFixed(1)} KB`, (sent * 100) / bytes.length);
+        }
+        const rEnd = await wsSendCmd('AIDV_END', 'DONE', 3000);
+        if (rEnd !== 'DONE') throw new Error(`End failed: ${rEnd}`);
+        setStatus(`Uploaded ${filename} (${(bytes.length / 1024).toFixed(1)} KB) to ESP32!`, 100);
+        log(`Upload complete: ${filename}`);
+      }
+    } catch (e) {
+      log(`Upload error: ${e.message}`);
+      setStatus(`Upload failed: ${e.message}`);
+    }
+    serialBusy = false;
+    await refreshVault();
+  }
+
+  btnConnect.addEventListener('click', () => ensureConnected());
+  btnRefreshVault.addEventListener('click', refreshVault);
+
+  btnWipeVault.addEventListener('click', async () => {
+    if (!confirm('Delete ALL videos from the ESP32 Private Vault?')) return;
+    if (serialBusy) return;
+    serialBusy = true;
+    try {
+      if (transportMode === 'bridge') {
+        await fetch(`${bridgeBase}/api/wipe?port=${encodeURIComponent(activePortName)}`, { method: 'POST' });
+      } else {
+        await wsSendCmd('AIDV_WIPE', 'OK', 3000);
+      }
+      log('Wiped entire vault.');
+      setStatus('Entire vault wiped clean.');
+    } catch (e) { log(`Wipe err: ${e.message}`); }
+    serialBusy = false;
+    await refreshVault();
+  });
+
+  btnShrinkSend.addEventListener('click', async () => {
+    if (!videoLoaded) return;
+    btnShrinkSend.disabled = true;
+    try {
+      if (!(await ensureConnected())) {
+        btnShrinkSend.disabled = false;
+        return;
+      }
+      const { filename, bytes } = await encodeTrimmedVideo();
+      await uploadAidvBytes(filename, bytes);
+    } catch (e) {
+      log(`Error: ${e.message}`);
+      setStatus(`Error: ${e.message}`);
+    }
+    btnShrinkSend.disabled = false;
+  });
+
+  btnSaveAidv.addEventListener('click', async () => {
+    if (!videoLoaded) return;
+    btnSaveAidv.disabled = true;
+    try {
+      const { filename, bytes } = await encodeTrimmedVideo();
+      const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+      const a = document.createElement('a');
+      a.href = url; a.download = filename; a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setStatus(`Saved ${filename} (${(bytes.length / 1024).toFixed(1)} KB).`, 100);
+    } catch (e) { log(`Save error: ${e.message}`); }
+    btnSaveAidv.disabled = false;
+  });
+
+  btnLoadAidv.addEventListener('click', () => aidvFileInput.click());
+  aidvFileInput.addEventListener('change', async e => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    await uploadAidvBytes(sanitizeFilename(f.name.replace(/\.aidv$/i, '')), bytes);
+    aidvFileInput.value = '';
+  });
+
+  // Auto-detect local USB bridge silently on startup (works immediately in Brave!)
+  tryConnectBridge(true).then(ok => {
+    if (!ok) {
+      serialBadge.textContent = 'Click Connect / Run Bridge';
+      log('Local USB bridge not detected — click "Connect ESP32" for WebSerial (Chrome/Edge) or run start_studio.bat for Brave.');
+    }
+  });
+})();
+</script>
+</body>
+</html>
