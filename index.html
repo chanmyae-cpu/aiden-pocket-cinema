@@ -203,9 +203,15 @@
   <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
     <select id="portSelect" style="display:none;padding:5px 8px;font-size:12px;"></select>
     <span class="badge" id="serialBadge">Connecting...</span>
+    <button id="btnFlashFw" title="Flash AIDEN Pocket Cinema (no_ota) firmware">Flash Firmware</button>
     <button class="cyan" id="btnConnect">Connect ESP32</button>
   </div>
 </header>
+
+<div id="fwBanner" style="display:none;max-width:1240px;margin:14px auto 0;padding:12px 16px;border-radius:10px;background:#3f121b;border:1px solid #e11d48;color:#fecdd3;font-size:13px;line-height:1.45;">
+  <strong style="color:#fff;">Different firmware detected on ESP32:</strong>
+  <span id="fwBannerText">Another sketch (such as nRFBox_V2) is currently on the board, so the AIDEN Vault &amp; About secret combo are not active. Close any old serial tab and click <strong>Flash Firmware</strong> (on local bridge) or double-click <code>flash_firmware.bat</code> to switch to AIDEN Pocket Cinema.</span>
+</div>
 
 <main>
   <!-- LEFT: Video Shrinker & Live OLED Preview -->
@@ -400,6 +406,9 @@
   const clipList = document.getElementById('clipList');
 
   const btnConnect = document.getElementById('btnConnect');
+  const btnFlashFw = document.getElementById('btnFlashFw');
+  const fwBanner = document.getElementById('fwBanner');
+  const fwBannerText = document.getElementById('fwBannerText');
   const btnRefreshVault = document.getElementById('btnRefreshVault');
   const btnWipeVault = document.getElementById('btnWipeVault');
   const btnPreviewPlay = document.getElementById('btnPreviewPlay');
@@ -976,6 +985,44 @@
     }
   }
 
+  function showFwBanner(msg) {
+    if (msg) fwBannerText.textContent = msg;
+    fwBanner.style.display = 'block';
+  }
+  function hideFwBanner() {
+    fwBanner.style.display = 'none';
+  }
+
+  async function closeWebSerial() {
+    if (reader) {
+      try { await reader.cancel(); } catch (_) {}
+      try { reader.releaseLock(); } catch (_) {}
+      reader = null;
+    }
+    if (writer) {
+      try { writer.releaseLock(); } catch (_) {}
+      writer = null;
+    }
+    if (port) {
+      try { await port.close(); } catch (_) {}
+      port = null;
+    }
+    rxQueue = new Uint8Array(0);
+    while (rxWaiters.length) rxWaiters.shift()();
+    if (transportMode === 'webserial') {
+      transportMode = 'none';
+      serialBadge.textContent = 'ESP32 Disconnected';
+      serialBadge.classList.remove('connected');
+      btnConnect.textContent = 'Connect ESP32';
+      btnRefreshVault.disabled = true;
+      btnWipeVault.disabled = true;
+    }
+  }
+
+  window.addEventListener('beforeunload', () => {
+    if (transportMode === 'webserial') closeWebSerial();
+  });
+
   async function connectWebSerial() {
     if (!('serial' in navigator)) {
       const msg = 'Brave/Firefox blocks WebSerial. Run start_studio.bat to use the local USB bridge (works in Brave!), or open this page in Chrome/Edge.';
@@ -985,7 +1032,11 @@
       return false;
     }
     try {
+      await closeWebSerial();
       port = await navigator.serial.requestPort();
+      if (port.readable || port.writable) {
+        try { await port.close(); } catch (_) {}
+      }
       await port.open({ baudRate: BAUD });
       try { await port.setSignals({ dataTerminalReady: false, requestToSend: false }); } catch (_) {}
       reader = port.readable.getReader();
@@ -1000,21 +1051,28 @@
           if (pong === 'AIDV_PONG') break;
         } catch (_) {}
       }
-      if (pong !== 'AIDV_PONG') throw new Error('ESP32 did not reply AIDV_PONG');
+      if (pong !== 'AIDV_PONG') {
+        throw new Error('Port opened, but AIDEN Pocket Cinema firmware did not respond (AIDV_PING timeout).');
+      }
 
+      hideFwBanner();
       transportMode = 'webserial';
       serialBadge.textContent = 'WebSerial • 921600';
       serialBadge.classList.add('connected');
-      btnConnect.textContent = 'Connected';
+      btnConnect.textContent = 'Disconnect';
       btnRefreshVault.disabled = false;
       btnWipeVault.disabled = false;
       log('Connected via WebSerial @ 921600 baud.');
       await refreshVault();
       return true;
     } catch (e) {
-      log(`WebSerial connect error: ${e.message}`);
-      setStatus(`Connection failed: ${e.message}`);
-      port = null;
+      const msg = e.message || String(e);
+      await closeWebSerial();
+      if (msg.includes('AIDV_PING timeout')) {
+        showFwBanner('Another firmware (such as nRFBox_V2) is currently on your ESP32, so the AIDEN Vault and About secret combo are missing. The COM port was cleanly released — close this tab or run start_studio.bat / flash_firmware.bat to flash AIDEN Pocket Cinema (no_ota).');
+      }
+      log(`WebSerial connect error: ${msg}`);
+      setStatus(`Connection failed: ${msg}`);
       return false;
     }
   }
@@ -1075,10 +1133,15 @@
         info = JSON.parse(resp);
       }
       if (!info.ok) throw new Error(info.error || 'Vault error');
+      hideFwBanner();
       renderVaultInfo(info);
       log(`Vault synced: ${info.files.length} clip(s), ${(info.used/1024).toFixed(1)}/${(info.total/1024).toFixed(1)} KB used.`);
     } catch (e) {
-      log(`Vault sync error: ${e.message}`);
+      const msg = e.message || String(e);
+      if (msg.includes('not installed yet') || msg.includes('AIDV_PING')) {
+        showFwBanner(msg);
+      }
+      log(`Vault sync error: ${msg}`);
     }
     serialBusy = false;
   }
@@ -1168,7 +1231,59 @@
     await refreshVault();
   }
 
-  btnConnect.addEventListener('click', () => ensureConnected());
+  btnConnect.addEventListener('click', async () => {
+    if (transportMode === 'webserial') {
+      await closeWebSerial();
+      log('WebSerial disconnected and port released.');
+      setStatus('Disconnected — COM port released.');
+      return;
+    }
+    await ensureConnected();
+  });
+
+  btnFlashFw.addEventListener('click', async () => {
+    if (transportMode !== 'bridge') {
+      const foundBridge = await tryConnectBridge(true);
+      if (!foundBridge) {
+        const msg = 'To flash firmware in 1 click, run start_studio.bat (opens http://127.0.0.1:8765) and click Flash Firmware — OR double-click flash_firmware.bat.';
+        showFwBanner(msg);
+        setStatus(msg);
+        alert(msg);
+        return;
+      }
+    }
+    if (!activePortName) {
+      alert('No serial COM port detected. Plug in your ESP32 via USB.');
+      return;
+    }
+    if (!confirm(`Flash AIDEN Pocket Cinema (no_ota) firmware onto ${activePortName}? (~15 seconds)`)) return;
+    if (serialBusy) return;
+    serialBusy = true;
+    btnFlashFw.disabled = true;
+    setStatus(`Flashing AIDEN Pocket Cinema (no_ota) to ${activePortName} (~15s)...`, 35);
+    log(`Flashing firmware to ${activePortName} via USB bridge...`);
+    try {
+      const res = await fetch(
+        `${bridgeBase}/api/flash?port=${encodeURIComponent(activePortName)}`,
+        { method: 'POST' }
+      );
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || 'Flash failed');
+      hideFwBanner();
+      setStatus(`Flashed ${activePortName}! Waiting for ESP32 boot...`, 85);
+      log(`Flash OK on ${data.port}. Waiting 2.8s for LittleFS Vault boot...`);
+      await new Promise(r => setTimeout(r, 2800));
+      setStatus(`AIDEN Pocket Cinema live on ${data.port}!`, 100);
+    } catch (e) {
+      log(`Flash error: ${e.message}`);
+      setStatus(`Flash failed: ${e.message}`);
+      showFwBanner(`Flash failed: ${e.message}`);
+    }
+    btnFlashFw.disabled = false;
+    serialBusy = false;
+    await refreshVault();
+  });
+
   btnRefreshVault.addEventListener('click', refreshVault);
 
   btnWipeVault.addEventListener('click', async () => {

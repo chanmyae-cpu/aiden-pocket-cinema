@@ -41,11 +41,20 @@
 ### Option 2 — Chrome / Edge Direct WebSerial
 Open https://chanmyae-cpu.github.io/aiden-pocket-cinema/ (or `index.html`), click **`Connect ESP32`**, select `COM6`, drop a video, and click **`Shrink & Send to ESP32`**.
 
-## Flashing Firmware (Arduino IDE)
+## Flashing Firmware (2 Easy Options)
+### Option A — 1-Click Flasher (Fastest, pre-built `no_ota` binaries included)
+1. Close any browser tab or Arduino Serial Monitor using `COM6`.
+2. Double-click **`flash_firmware.bat`** — OR open `http://127.0.0.1:8765` (via `start_studio.bat`) and click **`Flash Firmware`**.
+
+### Option B — Arduino IDE
 1. Open `firmware/aiden_pocket_cinema/aiden_pocket_cinema.ino`.
 2. Libraries: `U8g2`, `RF24`, `Adafruit NeoPixel` (built-in: `Wire`, `SPI`, `EEPROM`, `LittleFS`, `WiFi`, `BLE`).
 3. Board settings: **`Node32s`**, ESP32 Core **`2.0.11`**, Partition Scheme: **`No OTA (Large APP)`**.
 4. Select your COM port and click **Upload**.
+
+## Troubleshooting Locked COM Ports / Missing Vault
+- If the Studio opens `COM6` but reports **`AIDV_PING timeout`**, a different firmware (such as `nRFBox_V2`) is currently on the ESP32 — the Vault and `About` secret combo (`UP → DOWN → UP → RIGHT`) require **AIDEN Pocket Cinema** (`no_ota`) firmware.
+- WebSerial automatically closes and releases the port on handshake failure (and on tab close), so `COM6` won't stay stuck open. If an older tab is still holding `COM6`, close/refresh it before flashing.
 
 ## Running Codec Unit Tests
 ```bash
@@ -56,12 +65,15 @@ python tests/test_aidv_codec.py
 ```text
 ├── index.html                        # Offline/GitHub Pages Studio (Bridge + WebSerial)
 ├── start_studio.bat                  # One-click Windows launcher for local USB bridge
+├── flash_firmware.bat                # One-click pre-built ESP32 flasher (no_ota)
 ├── tools/
 │   ├── studio_server.py              # Python USB serial bridge (127.0.0.1:8765)
+│   ├── flash_firmware.py             # Standalone esptool wrapper for firmware/bin/
 │   └── aidv_codec.py                 # Reference Python .aidv v1 encoder/decoder
 ├── tests/
 │   └── test_aidv_codec.py            # Codec unit tests
 ├── firmware/
+│   ├── bin/                          # Pre-built no_ota binaries (2MB app + 1.875MB FS)
 │   └── aiden_pocket_cinema/
 │       ├── aiden_pocket_cinema.ino   # ESP32 main firmware + 60fps AIDEN intro
 │       ├── aidv_vault.h              # LittleFS Vault, streaming player & USB server

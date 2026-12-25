@@ -21,6 +21,8 @@ from typing import Optional
 import serial
 import serial.tools.list_ports
 
+import flash_firmware
+
 BAUD = 921600
 REPO_ROOT = Path(__file__).resolve().parent.parent
 INDEX_HTML = REPO_ROOT / "index.html"
@@ -108,7 +110,10 @@ def ensure_ping(s: serial.Serial) -> None:
                 return
         except TimeoutError:
             pass
-    raise RuntimeError("ESP32 did not respond to AIDV_PING at 921600 baud.")
+    raise RuntimeError(
+        "ESP32 opened on port, but AIDEN Pocket Cinema firmware is not installed yet. "
+        "Click 'Flash Cinema Firmware' or run flash_firmware.bat."
+    )
 
 
 class StudioHandler(BaseHTTPRequestHandler):
@@ -236,6 +241,19 @@ class StudioHandler(BaseHTTPRequestHandler):
                     "elapsed": elapsed,
                     "port": port_name,
                 })
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, 500)
+            return
+
+        if parsed.path == "/api/flash":
+            try:
+                port_name = pick_port(req_port)
+                with serial_lock:
+                    ok, used_port, output = flash_firmware.flash(port_name)
+                if ok:
+                    self._send_json({"ok": True, "port": used_port, "output": output[-1200:]})
+                else:
+                    self._send_json({"ok": False, "port": used_port, "error": output[-1200:]}, 500)
             except Exception as e:
                 self._send_json({"ok": False, "error": str(e)}, 500)
             return
