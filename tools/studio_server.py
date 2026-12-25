@@ -76,6 +76,7 @@ def open_esp32(port_name: str) -> serial.Serial:
             s.port = port_name
             s.baudrate = BAUD
             s.timeout = 0.6
+            s.write_timeout = 1.0
             s.dtr = False
             s.rts = False
             s.open()
@@ -104,11 +105,11 @@ def serial_cmd(s: serial.Serial, cmd: str, expect_prefix: Optional[str] = None, 
 
 
 def ensure_ping(s: serial.Serial) -> None:
-    for _ in range(6):
+    for _ in range(4):
         try:
-            if serial_cmd(s, "AIDV_PING", "AIDV_PONG", timeout=1.2) == "AIDV_PONG":
+            if serial_cmd(s, "AIDV_PING", "AIDV_PONG", timeout=0.75) == "AIDV_PONG":
                 return
-        except TimeoutError:
+        except (TimeoutError, serial.SerialTimeoutException):
             pass
     raise RuntimeError(
         "ESP32 opened on port, but AIDEN Pocket Cinema firmware is not installed yet. "
