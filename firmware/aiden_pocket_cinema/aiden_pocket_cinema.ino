@@ -10,9 +10,13 @@
 #include <U8g2lib.h>
 #include <Adafruit_NeoPixel.h>
 #include <math.h>
+#include <time.h>
 
 #include "icon.h"
 #include "aidv_vault.h"
+#include "security_core.h"
+#include "ble_remote.h"
+#include "telegram_bot.h"
 #include "lan_companion.h"
 
 // ============================================================
@@ -314,6 +318,9 @@ void applyOledContrast(uint8_t value) {
 // App screens
 enum ScreenMode {
   SCR_MENU = 0,
+  SCR_BLE_REMOTE,
+  SCR_CLOCK,
+  SCR_RF_RADAR,
   SCR_SCANNER,
   SCR_ANALYZER,
   SCR_BLE,
@@ -324,6 +331,7 @@ enum ScreenMode {
   SCR_HWCHECK,
   SCR_ABOUT,
   SCR_SETTINGS,
+  SCR_PIN_LOCK,
   SCR_VAULT,
   SCR_PLAYER,
   SCR_LIVE
@@ -349,25 +357,50 @@ void onAidvTransferDone() {
   drawMenu();
 }
 
-static const int MENU_COUNT = 8;
+void enterRpdMode();
+void runScannerFrame();
+
+void onTgBossLock() {
+  stopPlayer(true);
+  closeThumbFile();
+  setVaultLed(0, 0, 0);
+  currentScreen = SCR_SCANNER;
+  enterRpdMode();
+  runScannerFrame();
+}
+
+void onTgPlayClip(const char* name) {
+  if (openPlayerClip(name, false)) {
+    currentScreen = SCR_PLAYER;
+    renderPlayerFrame(true);
+  }
+}
+
+static const int MENU_COUNT = 11;
 
 static const char* MENU_ITEMS[MENU_COUNT] = {
+  "Phone Remote",
+  "Desk Clock",
+  "LAN Hub",
+  "RF Radar",
   "Scanner",
   "Analyzer",
   "BLE Scan",
   "WiFi Scan",
-  "LAN Hub",
   "Hardware",
   "About",
   "Setting"
 };
 
 static const unsigned char* MENU_ICONS[MENU_COUNT] = {
+  bitmap_icon_ble,
+  bitmap_icon_stat,
+  bitmap_icon_signal,
+  bitmap_icon_analyzer,
   bitmap_icon_scanner,
   bitmap_icon_analyzer,
   bitmap_icon_ble,
   bitmap_icon_wifi,
-  bitmap_icon_signal,
   bitmap_icon_stat,
   bitmap_icon_about,
   bitmap_icon_setting
@@ -805,11 +838,137 @@ void drawSettingsScreen() {
   snprintf(line, sizeof(line), "%c Bright:   %d%%",
            settingsIndex == 1 ? '>' : ' ',
            pct);
-  u8g2.drawStr(0, 44, line);
+  u8g2.drawStr(0, 40, line);
+
+  snprintf(line, sizeof(line), "%c PIN Lock: %s",
+           settingsIndex == 2 ? '>' : ' ',
+           secOledPinLock ? "ON" : "OFF");
+  u8g2.drawStr(0, 52, line);
 
   u8g2.setFont(u8g2_font_5x8_tr);
-  u8g2.drawStr(0, 62, "OK:Toggle  LEFT:Back");
+  u8g2.drawStr(0, 63, "OK:Toggle  LEFT:Back");
   u8g2.sendBuffer();
+}
+
+// Desk Clock & Pocket OS Live Telemetry HUD
+void drawClockScreen() {
+  u8g2.clearBuffer();
+  u8g2.setDrawColor(1);
+  u8g2.setFont(u8g2_font_5x8_tr);
+
+  char top[32];
+  if (WiFi.status() == WL_CONNECTED) {
+    snprintf(top, sizeof(top), "WIFI:%s TG:%s", WiFi.localIP().toString().c_str(), tgEnabled ? "ON" : "--");
+  } else {
+    snprintf(top, sizeof(top), "AIDEN OS v4  TG:%s", tgEnabled ? "WAIT" : "OFF");
+  }
+  u8g2.drawStr(0, 7, top);
+  u8g2.drawHLine(0, 9, 128);
+
+  struct tm tmNow;
+  char clk[16];
+  if (getLocalTime(&tmNow, 5)) {
+    snprintf(clk, sizeof(clk), "%02d:%02d:%02d", tmNow.tm_hour, tmNow.tm_min, tmNow.tm_sec);
+  } else {
+    unsigned long sec = millis() / 1000UL;
+    snprintf(clk, sizeof(clk), "%02lu:%02lu:%02lu", (sec / 3600UL) % 24UL, (sec / 60UL) % 60UL, sec % 60UL);
+  }
+  u8g2.setFont(u8g2_font_ncenB18_tr);
+  int16_t cw = u8g2.getUTF8Width(clk);
+  u8g2.drawStr((128 - cw) / 2, 34, clk);
+
+  u8g2.setFont(u8g2_font_5x8_tr);
+  uint32_t freeK = vaultMounted ? (uint32_t)((LittleFS.totalBytes() - LittleFS.usedBytes()) / 1024) : 0;
+  char mid[34];
+  snprintf(mid, sizeof(mid), "Vault:%d (%luK free)", vaultClipCount, (unsigned long)freeK);
+  u8g2.drawStr(0, 48, mid);
+
+  char bot[34];
+  snprintf(bot, sizeof(bot), "RF A:%s C:%s  MSG:%d",
+           radioA_ok ? "OK" : "--", radioC_ok ? "OK" : "--", tgUnreadCount);
+  u8g2.drawStr(0, 60, bot);
+  u8g2.sendBuffer();
+}
+
+// Passive 2.4 GHz Cleanest-Channel RF Radar (using working Radio A/C RX only)
+void runRfRadarFrame() {
+  u8g2.clearBuffer();
+  u8g2.setDrawColor(1);
+  if (!rpdInitialized) {
+    u8g2.setFont(u8g2_font_6x10_tf);
+    u8g2.drawStr(10, 30, "No nRF24 Detected");
+    u8g2.sendBuffer();
+    return;
+  }
+  RF24* r = getActiveRxRadio();
+  int bestCh = 1;
+  int bestScore = 999;
+  int scores[13];
+  for (int ch = 1; ch <= 13; ch++) {
+    int nrfCenter = 12 + (ch - 1) * 5;
+    int hits = 0;
+    for (int off = -2; off <= 2; off++) {
+      r->setChannel(constrain(nrfCenter + off, 0, 125));
+      for (int s = 0; s < 5; s++) {
+        r->startListening();
+        delayMicroseconds(110);
+        r->stopListening();
+        if (r->testRPD()) hits++;
+      }
+    }
+    scores[ch - 1] = hits;
+    if (hits < bestScore) { bestScore = hits; bestCh = ch; }
+  }
+
+  u8g2.setFont(u8g2_font_5x8_tr);
+  char hdr[32];
+  snprintf(hdr, sizeof(hdr), "RF RADAR  BEST CH:%d", bestCh);
+  u8g2.drawStr(0, 7, hdr);
+  u8g2.drawHLine(0, 9, 128);
+
+  for (int i = 0; i < 13; i++) {
+    int x = 4 + i * 9;
+    int h = constrain(scores[i] * 2, 2, 38);
+    u8g2.drawBox(x, 51 - h, 6, h);
+    if ((i + 1) == bestCh) {
+      u8g2.drawTriangle(x + 3, 12, x, 16, x + 6, 16);
+    }
+  }
+  u8g2.drawStr(0, 62, "1  3  5  7  9 11 13 L:Bk");
+  u8g2.sendBuffer();
+}
+
+// Smooth 60 FPS Eased Graphical Icon Menu
+void drawMenuOffset(int yOff) {
+  int prev = (menuIndex - 1 + MENU_COUNT) % MENU_COUNT;
+  int next = (menuIndex + 1) % MENU_COUNT;
+
+  u8g2.clearBuffer();
+  u8g2.drawXBMP(0, 22, 128, 21, bitmap_item_sel_outline);
+
+  u8g2.setFont(u8g_font_7x14);
+  u8g2.drawStr(25, 15 + yOff, MENU_ITEMS[prev]);
+  u8g2.drawXBMP(4, 2 + yOff, 16, 16, MENU_ICONS[prev]);
+
+  u8g2.setFont(u8g_font_7x14B);
+  u8g2.drawStr(25, 37 + yOff, MENU_ITEMS[menuIndex]);
+  u8g2.drawXBMP(4, 24 + yOff, 16, 16, MENU_ICONS[menuIndex]);
+
+  u8g2.setFont(u8g_font_7x14);
+  u8g2.drawStr(25, 59 + yOff, MENU_ITEMS[next]);
+  u8g2.drawXBMP(4, 46 + yOff, 16, 16, MENU_ICONS[next]);
+
+  u8g2.drawXBMP(128 - 8, 0, 8, 64, bitmap_scrollbar_background);
+  int barH = max(5, 64 / MENU_COUNT);
+  u8g2.drawBox(125, (64 * menuIndex) / MENU_COUNT, 3, barH);
+  u8g2.sendBuffer();
+}
+
+void drawMenuAnimated(int dir) {
+  const int steps[4] = { 10, 5, 2, 0 };
+  for (int i = 0; i < 4; i++) {
+    drawMenuOffset(dir * steps[i]);
+  }
 }
 
 // Original nRFBox graphical icon + outline + scrollbar menu
@@ -1258,9 +1417,11 @@ void setup() {
   Serial.print("[OLED] Initialized contrast=");
   Serial.println(oledBrightness);
 
-  // Mount LittleFS Private Video Vault & seed procedural demo if empty
+  // Mount LittleFS Private Video Vault, Security Core, Telegram Bot & LAN Companion
+  initSecurityCore();
   initAidvVault(onAidvPlayFromSerial, onAidvTransferDone);
   initLanCompanion(onAidvPlayFromSerial, onLanLiveFrame);
+  initTelegramBot(onTgBossLock, onTgPlayClip, buildLanTextSummary);
 
   // 60 FPS Eyes -> Blood Splatter -> Dripping Blood -> "AIDEN" intro
   Serial.println("[INTRO] Starting 60fps AIDEN intro...");
@@ -1274,10 +1435,12 @@ void setup() {
 unsigned long lastDrawMs = 0;
 
 void loop() {
-  // Always service USB Serial vault protocol (921600 baud) and active Wi-Fi Phone Hub
+  // Always service USB Serial vault protocol (921600 baud), Wi-Fi Phone Hub, and Telegram Bot
   handleAidvSerial();
   handleLanServer();
   if (aidvUploading) return;
+  tickTelegramBot(playActive || currentScreen == SCR_LIVE || lanScanning);
+  drawTelegramPopupIfActive();
 
   bool up    = pressedEdge(btnUp);
   bool down  = pressedEdge(btnDown);
@@ -1289,41 +1452,106 @@ void loop() {
     case SCR_MENU:
       if (up) {
         menuIndex = (menuIndex - 1 + MENU_COUNT) % MENU_COUNT;
-        drawMenu();
+        drawMenuAnimated(-1);
       } else if (down) {
         menuIndex = (menuIndex + 1) % MENU_COUNT;
-        drawMenu();
+        drawMenuAnimated(1);
       } else if (ok || right) {
         if (menuIndex == 0) {
-          currentScreen = SCR_SCANNER;
-          enterRpdMode();
+          currentScreen = SCR_BLE_REMOTE;
+          startBleRemote();
+          drawBleRemoteScreen();
         } else if (menuIndex == 1) {
-          currentScreen = SCR_ANALYZER;
-          enterRpdMode();
+          currentScreen = SCR_CLOCK;
+          drawClockScreen();
         } else if (menuIndex == 2) {
-          currentScreen = SCR_BLE;
-          runBleScan();
-          drawBleScreen();
-        } else if (menuIndex == 3) {
-          currentScreen = SCR_WIFI;
-          runWifiScan();
-          drawWifiScreen();
-        } else if (menuIndex == 4) {
           currentScreen = SCR_LAN_HUB;
           lanHubMenuIdx = 0;
           drawLanHubScreen();
+        } else if (menuIndex == 3) {
+          currentScreen = SCR_RF_RADAR;
+          enterRpdMode();
+        } else if (menuIndex == 4) {
+          currentScreen = SCR_SCANNER;
+          enterRpdMode();
         } else if (menuIndex == 5) {
+          currentScreen = SCR_ANALYZER;
+          enterRpdMode();
+        } else if (menuIndex == 6) {
+          currentScreen = SCR_BLE;
+          runBleScan();
+          drawBleScreen();
+        } else if (menuIndex == 7) {
+          currentScreen = SCR_WIFI;
+          runWifiScan();
+          drawWifiScreen();
+        } else if (menuIndex == 8) {
           currentScreen = SCR_HWCHECK;
           refreshRadios();
           drawHwCheckScreen();
-        } else if (menuIndex == 6) {
+        } else if (menuIndex == 9) {
           aboutSecretIdx = 0;
           currentScreen = SCR_ABOUT;
           drawAboutScreen();
-        } else if (menuIndex == 7) {
+        } else if (menuIndex == 10) {
           currentScreen = SCR_SETTINGS;
           drawSettingsScreen();
         }
+      }
+      break;
+
+    case SCR_BLE_REMOTE:
+      if (left) {
+        stopBleRemote();
+        currentScreen = SCR_MENU;
+        drawMenu();
+      } else if (ok) {
+        if (bleRemoteMode == 0) {
+          sendHidKey(HID_KEY_PLAY_PAUSE, "Sent: Play/Pause");
+        } else {
+          setPixelColor(20, 20, 20);
+          sendHidKey(HID_KEY_VOL_UP, "Snap: Shutter!");
+          setPixelColor(0, 18, 0);
+        }
+        drawBleRemoteScreen();
+      } else if (up) {
+        sendHidKey(HID_KEY_VOL_UP, "Sent: Vol+");
+        drawBleRemoteScreen();
+      } else if (down) {
+        sendHidKey(HID_KEY_VOL_DOWN, "Sent: Vol-");
+        drawBleRemoteScreen();
+      } else if (right) {
+        if (bleRemoteMode == 0 && bleHidConnected) {
+          sendHidKey(HID_KEY_NEXT_TRACK, "Sent: Next Track");
+        } else {
+          bleRemoteMode = (bleRemoteMode + 1) % 2;
+          bleLastAction = bleRemoteMode ? "Camera Mode" : "Media Mode";
+        }
+        drawBleRemoteScreen();
+      } else if (millis() - lastDrawMs >= 500) {
+        lastDrawMs = millis();
+        drawBleRemoteScreen();
+      }
+      break;
+
+    case SCR_CLOCK:
+      if (left || ok) {
+        tgUnreadCount = 0;
+        currentScreen = SCR_MENU;
+        drawMenu();
+      } else if (millis() - lastDrawMs >= 500) {
+        lastDrawMs = millis();
+        drawClockScreen();
+      }
+      break;
+
+    case SCR_RF_RADAR:
+      if (left || ok) {
+        exitRpdMode();
+        currentScreen = SCR_MENU;
+        drawMenu();
+      } else {
+        runRfRadarFrame();
       }
       break;
 
@@ -1545,10 +1773,21 @@ void loop() {
       break;
 
     case SCR_LIVE:
-      if (left || ok) {
+      if (left) {
+        // Instant Boss-Key Panic Hide + stop phone stream!
+        pushRemoteCmd("stop");
         setVaultLed(0, 0, 0);
-        currentScreen = SCR_MENU;
-        drawMenu();
+        currentScreen = SCR_SCANNER;
+        enterRpdMode();
+        runScannerFrame();
+      } else if (ok) {
+        pushRemoteCmd("toggle");
+      } else if (right) {
+        pushRemoteCmd("fwd10");
+      } else if (down) {
+        pushRemoteCmd("back10");
+      } else if (up) {
+        pushRemoteCmd("volup");
       }
       break;
 
@@ -1577,16 +1816,37 @@ void loop() {
       } else if (right) {
         if (aboutSecretIdx == 3) {
           aboutSecretIdx = 0;
-          loadVaultList();
-          vaultActionModal = false;
-          setVaultLed(0, 0, 0); // Stealth LED OFF in Vault
-          currentScreen = SCR_VAULT;
-          drawVaultScreen();
+          if (secOledPinLock) {
+            openPinKeypad();
+            currentScreen = SCR_PIN_LOCK;
+            drawPinKeypad();
+          } else {
+            loadVaultList();
+            vaultActionModal = false;
+            setVaultLed(0, 0, 0); // Stealth LED OFF in Vault
+            currentScreen = SCR_VAULT;
+            drawVaultScreen();
+          }
         } else {
           aboutSecretIdx = 0;
         }
       }
       break;
+
+    case SCR_PIN_LOCK: {
+      int r = tickPinKeypad(up, down, ok, right, left);
+      if (r == 1) {
+        loadVaultList();
+        vaultActionModal = false;
+        setVaultLed(0, 0, 0);
+        currentScreen = SCR_VAULT;
+        drawVaultScreen();
+      } else if (r == -1) {
+        currentScreen = SCR_MENU;
+        drawMenu();
+      }
+      break;
+    }
 
     case SCR_VAULT:
       if (vaultActionModal) {
@@ -1668,8 +1928,11 @@ void loop() {
       if (left) {
         currentScreen = SCR_MENU;
         drawMenu();
-      } else if (up || down) {
-        settingsIndex = (settingsIndex + 1) % 2;
+      } else if (up) {
+        settingsIndex = (settingsIndex + 2) % 3;
+        drawSettingsScreen();
+      } else if (down) {
+        settingsIndex = (settingsIndex + 1) % 3;
         drawSettingsScreen();
       } else if (ok || right) {
         if (settingsIndex == 0) {
@@ -1677,7 +1940,7 @@ void loop() {
           EEPROM.write(EEPROM_ADDR_NEOPIXEL, neoPixelActive ? 1 : 0);
           EEPROM.commit();
           setPixelColor(0, 18, 0);
-        } else {
+        } else if (settingsIndex == 1) {
           int pct = map(oledBrightness, 0, 255, 0, 100);
           pct = ((pct + 5) / 10) * 10;
           pct += 10;
@@ -1690,6 +1953,8 @@ void loop() {
           Serial.print(pct);
           Serial.print("% contrast=");
           Serial.println(oledBrightness);
+        } else {
+          saveSecurityConfig("", !secOledPinLock, secWebPinLock, "");
         }
         drawSettingsScreen();
       }

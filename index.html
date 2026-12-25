@@ -713,6 +713,7 @@
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
         Shrink &amp; Send to ESP32
       </button>
+      <button class="cyan" id="btnStreamLive" disabled title="Stream ANY huge video directly from your device storage to the OLED with 0 KB ESP32 flash used">Stream Direct (Infinite)</button>
       <button id="btnSaveAidv" disabled>Save .aidv</button>
       <button id="btnLoadAidv">Upload Existing .aidv</button>
       <input type="file" id="aidvFileInput" accept=".aidv" style="display:none">
@@ -742,6 +743,7 @@
       <div style="display:flex;gap:6px;margin-bottom:10px;">
         <input type="text" id="wifiIpInput" placeholder="Wi-Fi IP e.g. http://192.168.1.50 or aiden.local" style="flex:1;font-size:11.5px;" aria-label="ESP32 Wi-Fi Hub URL">
         <button class="small cyan" id="btnWifiConnect">Wi-Fi</button>
+        <button class="small" id="btnOpenHub" style="display:none;" title="Open ESP32 Phone Hub (Security PIN & Telegram Bot)">Hub</button>
       </div>
 
       <div class="clip-list" id="clipList">
@@ -875,7 +877,9 @@
   const btnCamRec = document.getElementById('btnCamRec');
   const wifiIpInput = document.getElementById('wifiIpInput');
   const btnWifiConnect = document.getElementById('btnWifiConnect');
+  const btnOpenHub = document.getElementById('btnOpenHub');
   const btnShrinkSend = document.getElementById('btnShrinkSend');
+  const btnStreamLive = document.getElementById('btnStreamLive');
   const btnSaveAidv = document.getElementById('btnSaveAidv');
   const btnLoadAidv = document.getElementById('btnLoadAidv');
   const remPrev = document.getElementById('remPrev');
@@ -892,7 +896,8 @@
   let lastProcessed = null, lastRemoteSec = 0;
 
   // Transport state
-  let transportMode = 'none', bridgeBase = '', wifiBase = '', activePortName = '';
+  let transportMode = 'none', bridgeBase = '', wifiBase = '', wifiToken = localStorage.getItem('aiden_wifi_tok') || '', activePortName = '';
+  let directStreaming = false, directStreamTimer = null, directCmdTimer = null;
   let port = null, reader = null, writer = null, rxQueue = new Uint8Array(0), rxWaiters = [], serialBusy = false;
 
   // Camera & sync state
@@ -1034,7 +1039,7 @@
     scrubSlider.max = dur; scrubSlider.value = 0; scrubSlider.disabled = false;
     trimStart.max = dur; trimStart.value = 0; trimStart.disabled = false;
     trimEnd.max = dur; trimEnd.value = Math.min(dur, 45); trimEnd.disabled = false;
-    [btnPreviewPlay, btnStepBack, btnStepFwd, btnSyncAudio, btnSaveAidv, btnShrinkSend].forEach(b => { b.disabled = false; });
+    [btnPreviewPlay, btnStepBack, btnStepFwd, btnSyncAudio, btnSaveAidv, btnShrinkSend, btnStreamLive].forEach(b => { b.disabled = false; });
     srcVideo.muted = true;
     updateTimelineVisual();
     syncLabelsAndPreview();
@@ -1750,20 +1755,40 @@
     }
   }
 
+  function wifiHeaders(extra = {}) {
+    return wifiToken ? { ...extra, 'X-AIDEN-TOKEN': wifiToken } : { ...extra };
+  }
+
   async function connectWifiHub(urlRaw) {
     let base = (urlRaw || '').trim().replace(/\/+$/, '');
     if (!base) return false;
     if (!/^https?:\/\//i.test(base)) base = 'http://' + base;
     try {
-      const info = await (await fetchWithTimeout(`${base}/api/vault`, {}, 2600)).json();
+      let res = await fetchWithTimeout(`${base}/api/vault`, { headers: wifiHeaders() }, 2600);
+      if (res.status === 401) {
+        const pin = prompt('Enter 4-digit AIDEN Security PIN (default 1337):', '1337');
+        if (!pin) return false;
+        const lr = await fetchWithTimeout(`${base}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: 'pin=' + encodeURIComponent(pin)
+        }, 2600);
+        const ld = await lr.json();
+        if (!ld.ok) throw new Error('Wrong Security PIN');
+        wifiToken = ld.token || '';
+        localStorage.setItem('aiden_wifi_tok', wifiToken);
+        res = await fetchWithTimeout(`${base}/api/vault`, { headers: wifiHeaders() }, 2600);
+      }
+      const info = await res.json();
       if (!info.ok) throw new Error(info.error || 'bad_vault');
       wifiBase = base; transportMode = 'wifi'; hideFwBanner();
+      btnOpenHub.style.display = 'inline-flex';
       serialText.textContent = `Wi-Fi • ${base.replace(/^https?:\/\//, '')}`;
       serialBadge.classList.add('connected');
       btnConnect.textContent = 'Disconnect';
       setRemoteEnabled(true);
       renderVaultInfo(info);
-      log(`Connected wirelessly to ${wifiBase}`);
+      log(`Connected securely over Wi-Fi to ${wifiBase}`);
       return true;
     } catch (e) {
       log(`Wi-Fi Hub unreachable: ${e.message}`);
@@ -1771,6 +1796,7 @@
       return false;
     }
   }
+  btnOpenHub.addEventListener('click', () => { if (wifiBase) window.open(wifiBase, '_blank'); });
 
   async function ensureConnected() {
     if (transportMode === 'bridge' && activePortName) return true;
@@ -1823,7 +1849,7 @@
     try {
       let info;
       if (transportMode === 'bridge') info = await (await fetch(`${bridgeBase}/api/info?port=${encodeURIComponent(activePortName)}`)).json();
-      else if (transportMode === 'wifi') info = await (await fetch(`${wifiBase}/api/vault`)).json();
+      else if (transportMode === 'wifi') info = await (await fetch(`${wifiBase}/api/vault`, { headers: wifiHeaders() })).json();
       else info = JSON.parse(await wsSendCmd('AIDV_INFO', '{', 3000));
       if (!info.ok) throw new Error(info.error || 'Vault error');
       hideFwBanner();
@@ -1842,7 +1868,7 @@
     try {
       let st;
       if (transportMode === 'wifi') {
-        st = await (await fetch(`${wifiBase}/api/ctrl?action=${encodeURIComponent(action)}${sec !== undefined ? '&sec=' + sec.toFixed(2) : ''}`, { method: 'POST' })).json();
+        st = await (await fetch(`${wifiBase}/api/ctrl?action=${encodeURIComponent(action)}${sec !== undefined ? '&sec=' + sec.toFixed(2) : ''}`, { method: 'POST', headers: wifiHeaders() })).json();
       } else if (transportMode === 'bridge') {
         st = await (await fetch(`${bridgeBase}/api/ctrl?port=${encodeURIComponent(activePortName)}&action=${encodeURIComponent(action)}${sec !== undefined ? '&sec=' + sec.toFixed(2) : ''}`, { method: 'POST' })).json();
       } else {
@@ -1866,7 +1892,7 @@
         const d = await (await fetch(`${bridgeBase}/api/play?port=${encodeURIComponent(activePortName)}&name=${encodeURIComponent(name)}`, { method: 'POST' })).json();
         if (!d.ok) throw new Error(d.reply || d.error);
       } else if (transportMode === 'wifi') {
-        const d = await (await fetch(`${wifiBase}/api/play?name=${encodeURIComponent(name)}`, { method: 'POST' })).json();
+        const d = await (await fetch(`${wifiBase}/api/play?name=${encodeURIComponent(name)}`, { method: 'POST', headers: wifiHeaders() })).json();
         if (!d.ok) throw new Error(d.error || 'play_fail');
       } else {
         await wsSendCmd(`AIDV_PLAY ${name}`, null, 2000);
@@ -1883,7 +1909,7 @@
     serialBusy = true;
     try {
       if (transportMode === 'bridge') await fetch(`${bridgeBase}/api/delete?port=${encodeURIComponent(activePortName)}&name=${encodeURIComponent(name)}`, { method: 'POST' });
-      else if (transportMode === 'wifi') await fetch(`${wifiBase}/api/delete?name=${encodeURIComponent(name)}`, { method: 'POST' });
+      else if (transportMode === 'wifi') await fetch(`${wifiBase}/api/delete?name=${encodeURIComponent(name)}`, { method: 'POST', headers: wifiHeaders() });
       else await wsSendCmd(`AIDV_DEL ${name}`, null, 2000);
       log(`Deleted ${name}.`);
     } catch (e) { log(`Del err: ${e.message}`); }
@@ -1908,7 +1934,7 @@
         setStatus(`Uploading ${filename} (${(bytes.length / 1024).toFixed(1)} KB) over Wi-Fi...`, 55);
         const fd = new FormData();
         fd.append('file', new Blob([bytes], { type: 'application/octet-stream' }), filename);
-        const r = await fetch(`${wifiBase}/api/upload?name=${encodeURIComponent(filename)}`, { method: 'POST', body: fd });
+        const r = await fetch(`${wifiBase}/api/upload?name=${encodeURIComponent(filename)}`, { method: 'POST', headers: wifiHeaders(), body: fd });
         if (!r.ok) throw new Error('Wi-Fi upload failed');
         setStatus(`Uploaded ${filename} (${(bytes.length / 1024).toFixed(1)} KB) over Wi-Fi!`, 100);
         log(`Uploaded ${filename} over Wi-Fi.`);
@@ -2019,7 +2045,7 @@
       const res = processCurrentVideoFrame(false);
       serialBusy = true;
       try {
-        if (transportMode === 'wifi') await fetch(`${wifiBase}/api/frame?r=${res.rgb[0]}&g=${res.rgb[1]}&b=${res.rgb[2]}`, { method: 'POST', body: res.planes[0] });
+        if (transportMode === 'wifi') await fetch(`${wifiBase}/api/frame?r=${res.rgb[0]}&g=${res.rgb[1]}&b=${res.rgb[2]}`, { method: 'POST', headers: wifiHeaders(), body: res.planes[0] });
         else await fetch(`${bridgeBase}/api/live?port=${encodeURIComponent(activePortName)}&r=${res.rgb[0]}&g=${res.rgb[1]}&b=${res.rgb[2]}`, {
           method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: res.planes[0]
         });
@@ -2114,6 +2140,70 @@
       log('Wiped entire vault.'); setStatus('Vault wiped clean.');
     } catch (e) { log(`Wipe err: ${e.message}`); }
     serialBusy = false; await refreshVault();
+  });
+
+  // ============================================================
+  // Infinite Storage Direct Streamer (0 KB ESP32 flash used!)
+  // ============================================================
+  function stopDirectStream() {
+    directStreaming = false;
+    if (directStreamTimer) { clearInterval(directStreamTimer); directStreamTimer = null; }
+    if (directCmdTimer) { clearInterval(directCmdTimer); directCmdTimer = null; }
+    srcVideo.pause();
+    srcVideo.muted = true;
+    btnStreamLive.textContent = 'Stream Direct (Infinite)';
+    setStatus('Direct infinite stream stopped.');
+  }
+
+  btnStreamLive.addEventListener('click', async () => {
+    if (!videoLoaded) return;
+    if (directStreaming) { stopDirectStream(); return; }
+    if (!(await ensureConnected())) return;
+    if (transportMode === 'webserial') {
+      alert('Direct Infinite Streaming works over Wi-Fi Hub or local USB Bridge (start_studio.bat).');
+      return;
+    }
+    directStreaming = true;
+    btnStreamLive.textContent = 'Stop Direct Stream';
+    srcVideo.muted = false;
+    srcVideo.play().catch(() => {});
+    let sentFrames = 0;
+    const fps = Math.min(15, Number(document.getElementById('fpsSelect').value) || 12);
+    setStatus(`Streaming live directly from your storage @ ${fps} FPS (0 KB ESP32 flash used)...`);
+    directStreamTimer = setInterval(async () => {
+      if (!directStreaming || serialBusy || srcVideo.paused || srcVideo.ended) return;
+      const res = processCurrentVideoFrame(false);
+      paintDisplay(res);
+      scrubSlider.value = srcVideo.currentTime;
+      updateTimelineVisual();
+      serialBusy = true;
+      try {
+        if (transportMode === 'wifi') {
+          await fetch(`${wifiBase}/api/frame?r=${res.rgb[0]}&g=${res.rgb[1]}&b=${res.rgb[2]}`, { method: 'POST', headers: wifiHeaders(), body: res.planes[0] });
+        } else {
+          await fetch(`${bridgeBase}/api/live?port=${encodeURIComponent(activePortName)}&r=${res.rgb[0]}&g=${res.rgb[1]}&b=${res.rgb[2]}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: res.planes[0]
+          });
+        }
+        sentFrames++;
+        if (sentFrames % 10 === 0) setStatus(`Infinite Stream live: ${sentFrames}f • ${fmtTime(srcVideo.currentTime)} (0 KB ESP32 used)`);
+      } catch (_) {}
+      serialBusy = false;
+    }, Math.round(1000 / fps));
+
+    if (transportMode === 'wifi') {
+      directCmdTimer = setInterval(async () => {
+        if (!directStreaming) return;
+        try {
+          const d = await (await fetch(`${wifiBase}/api/remote_cmd`, { headers: wifiHeaders() })).json();
+          if (d.cmd === 'toggle') { if (srcVideo.paused) srcVideo.play(); else srcVideo.pause(); }
+          else if (d.cmd === 'fwd10') { srcVideo.currentTime = Math.min(srcVideo.duration || 9999, srcVideo.currentTime + 10); }
+          else if (d.cmd === 'back10') { srcVideo.currentTime = Math.max(0, srcVideo.currentTime - 10); }
+          else if (d.cmd === 'volup') { srcVideo.muted = !srcVideo.muted; }
+          else if (d.cmd === 'stop') { stopDirectStream(); }
+        } catch (_) {}
+      }, 350);
+    }
   });
 
   btnShrinkSend.addEventListener('click', async () => {

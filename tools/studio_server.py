@@ -138,7 +138,7 @@ class StudioHandler(BaseHTTPRequestHandler):
     def _cors(self):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-AIDEN-TOKEN")
         self.send_header("Access-Control-Allow-Private-Network", "true")
 
     def _send_json(self, payload: dict, status: int = 200):
@@ -349,7 +349,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                             cmd = f"AIDV_DEL {sanitize_filename(raw_name)}"
                         else:
                             cmd = "AIDV_WIPE"
-                        reply = serial_cmd(s, cmd, timeout=3.0)
+                        reply = serial_cmd(s, cmd, expect_prefix="OK", timeout=3.0)
                     finally:
                         s.close()
                 ok = (reply == "OK")
