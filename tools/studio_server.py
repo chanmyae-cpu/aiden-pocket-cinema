@@ -90,7 +90,6 @@ def open_esp32(port_name: str) -> serial.Serial:
 def serial_cmd(s: serial.Serial, cmd: str, expect_prefix: Optional[str] = None, timeout: float = 3.5) -> str:
     s.reset_input_buffer()
     s.write((cmd + "\n").encode("ascii"))
-    s.flush()
     deadline = time.time() + timeout
     while time.time() < deadline:
         raw = s.readline()
@@ -236,7 +235,6 @@ class StudioHandler(BaseHTTPRequestHandler):
                                 s.reset_input_buffer()
                                 s.write(f"AIDV_CHUNK {len(chunk)} {sum16}\n".encode("ascii"))
                                 s.write(chunk)
-                                s.flush()
                                 last_reply = s.readline().decode("utf-8", "replace").strip()
                                 if last_reply == "ACK":
                                     acked = True
@@ -282,7 +280,6 @@ class StudioHandler(BaseHTTPRequestHandler):
                         s.reset_input_buffer()
                         s.write(f"AIDV_LIVE {sum16}\n".encode("ascii"))
                         s.write(payload)
-                        s.flush()
                         reply = s.readline().decode("utf-8", "replace").strip()
                     finally:
                         s.close()
