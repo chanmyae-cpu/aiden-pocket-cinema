@@ -75,8 +75,8 @@ def open_esp32(port_name: str) -> serial.Serial:
             s = serial.Serial()
             s.port = port_name
             s.baudrate = BAUD
-            s.timeout = 0.6
-            s.write_timeout = 1.0
+            s.timeout = 0.45
+            s.write_timeout = 0  # non-blocking overlapped WriteFile on Windows
             s.dtr = False
             s.rts = False
             s.open()
@@ -87,9 +87,24 @@ def open_esp32(port_name: str) -> serial.Serial:
     raise RuntimeError(f"Could not open {port_name}: {last_err}")
 
 
+def safe_write(s: serial.Serial, data: bytes, timeout_ms: int = 800) -> None:
+    if not data:
+        return
+    s.write(data)
+    if os.name == "nt" and getattr(s, "_overlapped_write", None) is not None:
+        from serial import win32
+        rc = win32.WaitForSingleObject(s._overlapped_write.hEvent, timeout_ms)
+        if rc != 0:  # WAIT_OBJECT_0
+            try:
+                s.cancel_write()
+            except Exception:
+                pass
+            raise TimeoutError("CP210x serial write timed out")
+
+
 def serial_cmd(s: serial.Serial, cmd: str, expect_prefix: Optional[str] = None, timeout: float = 3.5) -> str:
     s.reset_input_buffer()
-    s.write((cmd + "\n").encode("ascii"))
+    safe_write(s, (cmd + "\n").encode("ascii"))
     deadline = time.time() + timeout
     while time.time() < deadline:
         raw = s.readline()
@@ -104,9 +119,9 @@ def serial_cmd(s: serial.Serial, cmd: str, expect_prefix: Optional[str] = None, 
 
 
 def ensure_ping(s: serial.Serial) -> None:
-    for _ in range(4):
+    for _ in range(3):
         try:
-            if serial_cmd(s, "AIDV_PING", "AIDV_PONG", timeout=0.75) == "AIDV_PONG":
+            if serial_cmd(s, "AIDV_PING", "AIDV_PONG", timeout=0.55) == "AIDV_PONG":
                 return
         except (TimeoutError, serial.SerialTimeoutException):
             pass
@@ -233,8 +248,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                             last_reply = ""
                             for _ in range(3):
                                 s.reset_input_buffer()
-                                s.write(f"AIDV_CHUNK {len(chunk)} {sum16}\n".encode("ascii"))
-                                s.write(chunk)
+                                safe_write(s, f"AIDV_CHUNK {len(chunk)} {sum16}\n".encode("ascii"))
+                                safe_write(s, chunk, timeout_ms=1500)
                                 last_reply = s.readline().decode("utf-8", "replace").strip()
                                 if last_reply == "ACK":
                                     acked = True
@@ -278,8 +293,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                     s = open_esp32(port_name)
                     try:
                         s.reset_input_buffer()
-                        s.write(f"AIDV_LIVE {sum16}\n".encode("ascii"))
-                        s.write(payload)
+                        safe_write(s, f"AIDV_LIVE {sum16}\n".encode("ascii"))
+                        safe_write(s, payload, timeout_ms=1000)
                         reply = s.readline().decode("utf-8", "replace").strip()
                     finally:
                         s.close()
