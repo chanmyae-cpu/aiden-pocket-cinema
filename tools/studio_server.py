@@ -163,6 +163,23 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "ports": ports, "default": default_port, "baud": BAUD})
             return
 
+        if parsed.path == "/api/state":
+            try:
+                port_name = pick_port(req_port)
+                with serial_lock:
+                    s = open_esp32(port_name)
+                    try:
+                        ensure_ping(s)
+                        raw = serial_cmd(s, "AIDV_STATE", "{", timeout=2.5)
+                    finally:
+                        s.close()
+                st = json.loads(raw)
+                st["port"] = port_name
+                self._send_json(st)
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, 500)
+            return
+
         if parsed.path == "/api/info":
             try:
                 port_name = pick_port(req_port)
@@ -241,6 +258,35 @@ class StudioHandler(BaseHTTPRequestHandler):
                     "elapsed": elapsed,
                     "port": port_name,
                 })
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, 500)
+            return
+
+        if parsed.path == "/api/live":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length != 1024:
+                    self._send_json({"ok": False, "error": "Expected 1024 bytes"}, 400)
+                    return
+                frame = self.rfile.read(1024)
+                r = int(qs.get("r", ["0"])[0]) & 0xFF
+                g = int(qs.get("g", ["0"])[0]) & 0xFF
+                b = int(qs.get("b", ["0"])[0]) & 0xFF
+                payload = frame + bytes([r, g, b])
+                sum16 = sum(payload) & 0xFFFF
+                port_name = pick_port(req_port)
+                with serial_lock:
+                    s = open_esp32(port_name)
+                    try:
+                        s.reset_input_buffer()
+                        s.write(f"AIDV_LIVE {sum16}\n".encode("ascii"))
+                        s.write(payload)
+                        s.flush()
+                        reply = s.readline().decode("utf-8", "replace").strip()
+                    finally:
+                        s.close()
+                ok = (reply == "ACK")
+                self._send_json({"ok": ok, "reply": reply}, 200 if ok else 500)
             except Exception as e:
                 self._send_json({"ok": False, "error": str(e)}, 500)
             return

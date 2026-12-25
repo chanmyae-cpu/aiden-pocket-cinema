@@ -239,7 +239,14 @@
       </div>
       <div class="btn-row" style="margin-top:2px;width:100%;justify-content:center;">
         <button id="btnPreviewPlay" disabled>Play / Pause Preview</button>
+        <button id="btnSyncAudio" class="cyan" disabled>Sync Sound to OLED</button>
         <input type="range" id="scrubSlider" min="0" max="10" step="0.05" value="0" style="flex:1;min-width:140px;" disabled>
+      </div>
+      <div class="btn-row" style="margin-top:4px;width:100%;justify-content:center;">
+        <button id="btnCamera">Start Camera</button>
+        <button id="btnFlipCam" disabled>Flip</button>
+        <button id="btnCamLive" disabled>Mirror Live to OLED</button>
+        <button id="btnCamRec" class="primary" disabled>Record Clip</button>
       </div>
     </div>
 
@@ -278,7 +285,8 @@
       <div class="field">
         <label>Dither Preset</label>
         <select id="ditherMode">
-          <option value="smooth" selected>Smooth Skin &amp; Low-Light</option>
+          <option value="grayv2" selected>Realistic 3-Shade Gray (.aidv v2)</option>
+          <option value="smooth">Smooth Skin &amp; Low-Light (v1)</option>
           <option value="cinema">Cinema Film (Error Diff.)</option>
           <option value="anime">Crisp Anime Ink</option>
           <option value="xray">Night X-Ray (Invert)</option>
@@ -333,6 +341,10 @@
       </div>
       <div class="storage-bar"><div class="storage-fill" id="storageFill"></div></div>
 
+      <div style="display:flex;gap:6px;margin-bottom:10px;">
+        <input type="text" id="wifiIpInput" placeholder="Wi-Fi IP e.g. http://192.168.1.50 or http://aiden.local" style="flex:1;font-size:12px;">
+        <button class="small cyan" id="btnWifiConnect">Wi-Fi</button>
+      </div>
       <div class="clip-list" id="clipList">
         <div style="color:var(--muted);font-size:12px;padding:12px;text-align:center;">
           Auto-connects via local USB bridge (works in Brave!) or click Connect ESP32 (WebSerial in Chrome/Edge).
@@ -412,6 +424,13 @@
   const btnRefreshVault = document.getElementById('btnRefreshVault');
   const btnWipeVault = document.getElementById('btnWipeVault');
   const btnPreviewPlay = document.getElementById('btnPreviewPlay');
+  const btnSyncAudio = document.getElementById('btnSyncAudio');
+  const btnCamera = document.getElementById('btnCamera');
+  const btnFlipCam = document.getElementById('btnFlipCam');
+  const btnCamLive = document.getElementById('btnCamLive');
+  const btnCamRec = document.getElementById('btnCamRec');
+  const wifiIpInput = document.getElementById('wifiIpInput');
+  const btnWifiConnect = document.getElementById('btnWifiConnect');
   const btnShrinkSend = document.getElementById('btnShrinkSend');
   const btnSaveAidv = document.getElementById('btnSaveAidv');
   const btnLoadAidv = document.getElementById('btnLoadAidv');
@@ -421,10 +440,21 @@
   let lastBinaryPrev = new Uint8Array(WIDTH * HEIGHT);
   let previewRaf = null;
 
-  // Dual transport state: 'none' | 'bridge' | 'webserial'
+  // Triple transport state: 'none' | 'bridge' | 'wifi' | 'webserial'
   let transportMode = 'none';
   let bridgeBase = '';
+  let wifiBase = '';
   let activePortName = '';
+
+  // Camera & Audio Sync state
+  let camStream = null;
+  let camFacing = 'user';
+  let camMirrorLive = false;
+  let camLiveTimer = null;
+  let camRecording = false;
+  let camRecPackets = [];
+  let camRecStartMs = 0;
+  let syncAudioTimer = null;
 
   // WebSerial state
   let port = null;
@@ -486,7 +516,9 @@
     lblStart.textContent = `${Number(trimStart.value).toFixed(1)}s`;
     lblEnd.textContent = `${Number(trimEnd.value).toFixed(1)}s`;
     btnPreviewPlay.disabled = false;
+    btnSyncAudio.disabled = false;
     btnSaveAidv.disabled = false;
+    srcVideo.muted = true;
     // Always enabled once a video is loaded: clicking auto-connects Bridge or WebSerial
     btnShrinkSend.disabled = false;
     updateEstStats();
@@ -643,8 +675,29 @@
     const avgG = Math.min(255, Math.round((sumG / nPix) * 1.4));
     const avgB = Math.min(255, Math.round((sumB / nPix) * 1.4));
     const bin = new Uint8Array(nPix);
+    const binB = new Uint8Array(nPix);
+    const isGrayV2 = (ditherMode === 'grayv2');
 
-    if (ditherMode === 'smooth' || ditherMode === 'xray') {
+    if (isGrayV2) {
+      // Realistic 3-shade temporal grayscale: unsharp local contrast + 3-level ordered quantization
+      for (let y = 0; y < HEIGHT; y++) {
+        for (let x = 0; x < WIDTH; x++) {
+          const i = y * WIDTH + x;
+          const c = luma[i];
+          const l = x > 0 ? luma[i - 1] : c;
+          const r = x < WIDTH - 1 ? luma[i + 1] : c;
+          const u = y > 0 ? luma[i - WIDTH] : c;
+          const d = y < HEIGHT - 1 ? luma[i + WIDTH] : c;
+          let sharp = c * 1.45 - (l + r + u + d) * 0.1125;
+          sharp += (BAYER4[(y & 3) * 4 + (x & 3)] - 7.5) * 4.2;
+          let shade = 0;
+          if (sharp >= 172) shade = 2;      // solid white
+          else if (sharp >= 82) shade = 1;  // 50Hz mid-gray
+          bin[i]  = shade >= 1 ? 1 : 0;     // Plane A
+          binB[i] = shade >= 2 ? 1 : 0;     // Plane B
+        }
+      }
+    } else if (ditherMode === 'smooth' || ditherMode === 'xray') {
       for (let y = 0; y < HEIGHT; y++) {
         for (let x = 0; x < WIDTH; x++) {
           const i = y * WIDTH + x;
@@ -695,6 +748,7 @@
     }
 
     const packed = new Uint8Array(FRAME_BYTES);
+    const packedB = new Uint8Array(FRAME_BYTES);
     for (let y = 0; y < HEIGHT; y++) {
       const page = y >> 3;
       const mask = 1 << (y & 7);
@@ -702,18 +756,24 @@
       const pageOff = page * WIDTH;
       for (let x = 0; x < WIDTH; x++) {
         if (bin[rowOff + x]) packed[pageOff + x] |= mask;
+        if (isGrayV2 && binB[rowOff + x]) packedB[pageOff + x] |= mask;
       }
     }
-    return { packed, rgb: [avgR, avgG, avgB], bin };
+    return { packed, packedB, isGrayV2, rgb: [avgR, avgG, avgB], bin, binB };
   }
 
-  function paintPreview(bin, rgb) {
+  function paintPreview(bin, rgb, binB = null) {
     const data = prevImg.data;
     for (let i = 0; i < WIDTH * HEIGHT; i++) {
-      const on = bin[i] ? 255 : 0;
-      data[i * 4]     = on ? 226 : 0;
-      data[i * 4 + 1] = on ? 245 : 0;
-      data[i * 4 + 2] = on ? 255 : 0;
+      let shade = 0;
+      if (binB) {
+        shade = binB[i] ? 2 : (bin[i] ? 1 : 0);
+      } else {
+        shade = bin[i] ? 2 : 0;
+      }
+      data[i * 4]     = shade === 2 ? 235 : (shade === 1 ? 115 : 0);
+      data[i * 4 + 1] = shade === 2 ? 248 : (shade === 1 ? 132 : 0);
+      data[i * 4 + 2] = shade === 2 ? 255 : (shade === 1 ? 148 : 0);
       data[i * 4 + 3] = 255;
     }
     prevCtx.putImageData(prevImg, 0, 0);
@@ -722,7 +782,7 @@
 
   function renderFramePreview(useTemporal) {
     const res = processCurrentVideoFrame(useTemporal);
-    paintPreview(res.bin, res.rgb);
+    paintPreview(res.bin, res.rgb, res.isGrayV2 ? res.binB : null);
     previewTime.textContent = `${fmtTime(srcVideo.currentTime)} / ${fmtTime(srcVideo.duration)}`;
   }
 
@@ -795,22 +855,17 @@
 
     const packets = [];
     let totalBytes = 32;
-    const prev = new Uint8Array(FRAME_BYTES);
+    const isV2 = (document.getElementById('ditherMode').value === 'grayv2');
+    const prevA = new Uint8Array(FRAME_BYTES);
+    const prevB = new Uint8Array(FRAME_BYTES);
     const diff = new Uint8Array(FRAME_BYTES);
 
-    for (let f = 0; f < totalFrames; f++) {
-      const t = start + (f / fps);
-      await seekVideo(Math.min(Math.max(0, srcVideo.duration - 0.02), t));
-      const { packed, rgb, bin } = processCurrentVideoFrame(true);
-      paintPreview(bin, rgb);
-
-      const isKey = (f % KF_INTERVAL === 0);
+    function emitPacket(plane, prev, isKey, rgb) {
       if (isKey) {
-        diff.set(packed);
+        diff.set(plane);
       } else {
-        for (let i = 0; i < FRAME_BYTES; i++) diff[i] = packed[i] ^ prev[i];
+        for (let i = 0; i < FRAME_BYTES; i++) diff[i] = plane[i] ^ prev[i];
       }
-
       const { isRaw, payload } = encodeRle(diff);
       const flags = (isKey ? 0x01 : 0) | (isRaw ? 0x02 : 0);
       const pkt = new Uint8Array(6 + payload.length);
@@ -823,19 +878,33 @@
       pkt.set(payload, 6);
       packets.push(pkt);
       totalBytes += pkt.length;
-      prev.set(packed);
+      prev.set(plane);
+    }
+
+    for (let f = 0; f < totalFrames; f++) {
+      const t = start + (f / fps);
+      await seekVideo(Math.min(Math.max(0, srcVideo.duration - 0.02), t));
+      const { packed, packedB, isGrayV2, rgb, bin, binB } = processCurrentVideoFrame(true);
+      paintPreview(bin, rgb, isGrayV2 ? binB : null);
+
+      const isKey = (f % KF_INTERVAL === 0);
+      emitPacket(packed, prevA, isKey, rgb);
+      if (isV2) {
+        emitPacket(packedB, prevB, isKey, rgb);
+      }
 
       if (f % 3 === 0 || f === totalFrames - 1) {
         const pct = ((f + 1) * 100) / totalFrames;
-        const ratio = ((totalBytes / ((f + 1) * FRAME_BYTES)) * 100).toFixed(1);
-        setStatus(`Shrinking frame ${f + 1}/${totalFrames} • ${(totalBytes / 1024).toFixed(1)} KB (${ratio}% of raw)`, pct);
+        const rawDiv = (f + 1) * FRAME_BYTES * (isV2 ? 2 : 1);
+        const ratio = ((totalBytes / rawDiv) * 100).toFixed(1);
+        setStatus(`Shrinking ${isV2 ? 'v2 gray' : 'v1'} frame ${f + 1}/${totalFrames} • ${(totalBytes / 1024).toFixed(1)} KB (${ratio}%)`, pct);
       }
     }
 
     const blob = new Uint8Array(totalBytes);
     const dv = new DataView(blob.buffer);
     blob[0] = 0x41; blob[1] = 0x49; blob[2] = 0x44; blob[3] = 0x56;
-    blob[4] = 1;
+    blob[4] = isV2 ? 2 : 1;
     blob[5] = fps;
     dv.setUint16(6, WIDTH, true);
     dv.setUint16(8, HEIGHT, true);
@@ -849,8 +918,8 @@
       off += pkt.length;
     }
 
-    const ratio = ((totalBytes / (totalFrames * FRAME_BYTES)) * 100).toFixed(1);
-    log(`Encoded "${title}": ${totalFrames}f @ ${fps}fps -> ${(totalBytes / 1024).toFixed(1)} KB (${ratio}% of raw)`);
+    const ratio = ((totalBytes / (totalFrames * FRAME_BYTES * (isV2 ? 2 : 1))) * 100).toFixed(1);
+    log(`Encoded ${isV2 ? 'v2-gray' : 'v1'} "${title}": ${totalFrames}f @ ${fps}fps -> ${(totalBytes / 1024).toFixed(1)} KB (${ratio}%)`);
     return { filename: sanitizeFilename(title), bytes: blob };
   }
 
@@ -1079,9 +1148,36 @@
 
   async function ensureConnected() {
     if (transportMode === 'bridge' && activePortName) return true;
+    if (transportMode === 'wifi' && wifiBase) return true;
     if (transportMode === 'webserial' && port) return true;
     if (await tryConnectBridge(false)) return true;
     return await connectWebSerial();
+  }
+
+  async function connectWifiHub(urlRaw) {
+    let base = (urlRaw || '').trim().replace(/\/+$/, '');
+    if (!base) return false;
+    if (!/^https?:\/\//i.test(base)) base = 'http://' + base;
+    try {
+      const res = await fetchWithTimeout(`${base}/api/vault`, {}, 2500);
+      const info = await res.json();
+      if (!info.ok) throw new Error(info.error || 'bad_vault');
+      wifiBase = base;
+      transportMode = 'wifi';
+      hideFwBanner();
+      serialBadge.textContent = `Wi-Fi • ${base.replace(/^https?:\/\//, '')}`;
+      serialBadge.classList.add('connected');
+      btnConnect.textContent = 'Disconnect';
+      btnRefreshVault.disabled = false;
+      btnWipeVault.disabled = false;
+      renderVaultInfo(info);
+      log(`Connected wirelessly to ESP32 Phone Hub at ${wifiBase}`);
+      return true;
+    } catch (e) {
+      log(`Wi-Fi Hub connect failed: ${e.message}`);
+      setStatus(`Wi-Fi Hub unreachable at ${base} (start LAN Hub on OLED first).`);
+      return false;
+    }
   }
 
   // ============================================================
@@ -1106,7 +1202,7 @@
       row.innerHTML = `
         <div class="clip-info">
           <strong>${f.title || f.name}</strong>
-          <small>${f.name} • ${(f.size / 1024).toFixed(1)} KB • ${dur}s @ ${f.fps}fps</small>
+          <small>${f.name} • ${(f.size / 1024).toFixed(1)} KB • ${dur}s @ ${f.fps}fps • v${f.ver || 1}</small>
         </div>
         <div class="clip-actions">
           <button class="small cyan">Play</button>
@@ -1127,6 +1223,9 @@
       let info;
       if (transportMode === 'bridge') {
         const res = await fetch(`${bridgeBase}/api/info?port=${encodeURIComponent(activePortName)}`);
+        info = await res.json();
+      } else if (transportMode === 'wifi') {
+        const res = await fetch(`${wifiBase}/api/vault`);
         info = await res.json();
       } else {
         const resp = await wsSendCmd('AIDV_INFO', '{', 3000);
@@ -1154,6 +1253,10 @@
         const res = await fetch(`${bridgeBase}/api/play?port=${encodeURIComponent(activePortName)}&name=${encodeURIComponent(name)}`, { method: 'POST' });
         const d = await res.json();
         if (!d.ok) throw new Error(d.reply || d.error);
+      } else if (transportMode === 'wifi') {
+        const res = await fetch(`${wifiBase}/api/play?name=${encodeURIComponent(name)}`, { method: 'POST' });
+        const d = await res.json();
+        if (!d.ok) throw new Error(d.error || 'play_fail');
       } else {
         await wsSendCmd(`AIDV_PLAY ${name}`, null, 2000);
       }
@@ -1171,6 +1274,10 @@
         const res = await fetch(`${bridgeBase}/api/delete?port=${encodeURIComponent(activePortName)}&name=${encodeURIComponent(name)}`, { method: 'POST' });
         const d = await res.json();
         if (!d.ok) throw new Error(d.reply || d.error);
+      } else if (transportMode === 'wifi') {
+        const res = await fetch(`${wifiBase}/api/delete?name=${encodeURIComponent(name)}`, { method: 'POST' });
+        const d = await res.json();
+        if (!d.ok) throw new Error(d.error || 'del_fail');
       } else {
         await wsSendCmd(`AIDV_DEL ${name}`, null, 2000);
       }
@@ -1195,6 +1302,14 @@
         if (!d.ok) throw new Error(d.error || 'Bridge upload failed');
         setStatus(`Uploaded ${d.name} (${(d.bytes / 1024).toFixed(1)} KB) in ${d.elapsed}s!`, 100);
         log(`Uploaded ${d.name} via USB Bridge in ${d.elapsed}s.`);
+      } else if (transportMode === 'wifi') {
+        setStatus(`Uploading ${filename} (${(bytes.length / 1024).toFixed(1)} KB) over Wi-Fi...`, 50);
+        const fd = new FormData();
+        fd.append('file', new Blob([bytes], { type: 'application/octet-stream' }), filename);
+        const res = await fetch(`${wifiBase}/api/upload?name=${encodeURIComponent(filename)}`, { method: 'POST', body: fd });
+        if (!res.ok) throw new Error('Wi-Fi upload failed');
+        setStatus(`Uploaded ${filename} (${(bytes.length / 1024).toFixed(1)} KB) over Wi-Fi!`, 100);
+        log(`Uploaded ${filename} over Wi-Fi.`);
       } else {
         setStatus(`Starting upload ${filename} (${(bytes.length / 1024).toFixed(1)} KB)...`, 0);
         const rBegin = await wsSendCmd(`AIDV_BEGIN ${filename} ${bytes.length}`, null, 3000);
@@ -1231,6 +1346,8 @@
     await refreshVault();
   }
 
+  btnWifiConnect.addEventListener('click', () => connectWifiHub(wifiIpInput.value));
+
   btnConnect.addEventListener('click', async () => {
     if (transportMode === 'webserial') {
       await closeWebSerial();
@@ -1238,7 +1355,181 @@
       setStatus('Disconnected — COM port released.');
       return;
     }
+    if (transportMode === 'wifi') {
+      transportMode = 'none';
+      wifiBase = '';
+      serialBadge.textContent = 'Disconnected';
+      serialBadge.classList.remove('connected');
+      btnConnect.textContent = 'Connect ESP32';
+      return;
+    }
     await ensureConnected();
+  });
+
+  // ============================================================
+  // Synced Phone/PC Audio Playback (keeps video audio locked to ESP32 OLED)
+  // ============================================================
+  btnSyncAudio.addEventListener('click', () => {
+    if (syncAudioTimer) {
+      clearInterval(syncAudioTimer);
+      syncAudioTimer = null;
+      srcVideo.pause();
+      srcVideo.muted = true;
+      btnSyncAudio.textContent = 'Sync Sound to OLED';
+      return;
+    }
+    if (!videoLoaded) return;
+    srcVideo.muted = false;
+    btnSyncAudio.textContent = 'Stop Audio Sync';
+    syncAudioTimer = setInterval(async () => {
+      try {
+        let st = null;
+        if (transportMode === 'wifi') {
+          st = await (await fetch(`${wifiBase}/api/state`)).json();
+        } else if (transportMode === 'bridge') {
+          st = await (await fetch(`${bridgeBase}/api/state?port=${encodeURIComponent(activePortName)}`)).json();
+        }
+        if (!st) return;
+        const targetSec = st.sec || 0;
+        if (st.playing && !st.paused) {
+          if (Math.abs(srcVideo.currentTime - targetSec) > 0.45) srcVideo.currentTime = targetSec;
+          srcVideo.playbackRate = st.speed || 1;
+          if (srcVideo.paused) srcVideo.play().catch(() => {});
+        } else {
+          if (!srcVideo.paused) srcVideo.pause();
+        }
+      } catch (_) {}
+    }, 300);
+  });
+
+  // ============================================================
+  // Phone / PC Camera Viewfinder + Live Mirror + Vault Recorder
+  // ============================================================
+  async function startCamera() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      alert('Camera requires HTTPS (e.g. GitHub Pages) or localhost (http://127.0.0.1:8765).');
+      return;
+    }
+    if (camStream) {
+      camStream.getTracks().forEach(t => t.stop());
+      camStream = null;
+      btnCamera.textContent = 'Start Camera';
+      btnFlipCam.disabled = true;
+      btnCamLive.disabled = true;
+      btnCamRec.disabled = true;
+      if (camLiveTimer) { clearInterval(camLiveTimer); camLiveTimer = null; }
+      camMirrorLive = false;
+      return;
+    }
+    try {
+      camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: camFacing }, audio: false });
+      srcVideo.srcObject = camStream;
+      await srcVideo.play();
+      videoLoaded = true;
+      btnCamera.textContent = 'Stop Camera';
+      btnFlipCam.disabled = false;
+      btnCamLive.disabled = false;
+      btnCamRec.disabled = false;
+      log(`Camera active (${camFacing}).`);
+      const loop = () => {
+        if (!camStream) return;
+        const res = processCurrentVideoFrame(false);
+        paintPreview(res.bin, res.rgb, res.isGrayV2 ? res.binB : null);
+        requestAnimationFrame(loop);
+      };
+      requestAnimationFrame(loop);
+    } catch (e) {
+      log(`Camera error: ${e.message}`);
+      alert(`Camera error: ${e.message}`);
+    }
+  }
+
+  btnCamera.addEventListener('click', startCamera);
+  btnFlipCam.addEventListener('click', async () => {
+    camFacing = (camFacing === 'user') ? 'environment' : 'user';
+    if (camStream) { await startCamera(); await startCamera(); }
+  });
+
+  async function pushLiveFrame(packed, rgb) {
+    if (transportMode === 'wifi') {
+      await fetch(`${wifiBase}/api/frame?r=${rgb[0]}&g=${rgb[1]}&b=${rgb[2]}`, { method: 'POST', body: packed });
+    } else if (transportMode === 'bridge' && activePortName) {
+      await fetch(`${bridgeBase}/api/live?port=${encodeURIComponent(activePortName)}&r=${rgb[0]}&g=${rgb[1]}&b=${rgb[2]}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: packed
+      });
+    }
+  }
+
+  btnCamLive.addEventListener('click', async () => {
+    if (camMirrorLive) {
+      camMirrorLive = false;
+      if (camLiveTimer) { clearInterval(camLiveTimer); camLiveTimer = null; }
+      btnCamLive.textContent = 'Mirror Live to OLED';
+      return;
+    }
+    if (!(await ensureConnected())) return;
+    if (transportMode === 'webserial') {
+      alert('Live camera mirror uses Wi-Fi Hub or local USB Bridge (start_studio.bat).');
+      return;
+    }
+    camMirrorLive = true;
+    btnCamLive.textContent = 'Stop Live Mirror';
+    camLiveTimer = setInterval(async () => {
+      if (!camStream || !camMirrorLive || serialBusy) return;
+      const res = processCurrentVideoFrame(false);
+      serialBusy = true;
+      try { await pushLiveFrame(res.packed, res.rgb); } catch (_) {}
+      serialBusy = false;
+    }, 120);
+  });
+
+  btnCamRec.addEventListener('click', async () => {
+    if (!camStream) return;
+    if (!camRecording) {
+      camRecording = true;
+      camRecPackets = [];
+      camRecStartMs = performance.now();
+      btnCamRec.textContent = 'Stop & Send Clip';
+      const fps = 12;
+      const prev = new Uint8Array(FRAME_BYTES);
+      const diff = new Uint8Array(FRAME_BYTES);
+      const recTimer = setInterval(async () => {
+        if (!camRecording) {
+          clearInterval(recTimer);
+          const count = camRecPackets.length;
+          if (count === 0) return;
+          let totalBytes = 32;
+          for (const p of camRecPackets) totalBytes += p.length;
+          const blob = new Uint8Array(totalBytes);
+          const dv = new DataView(blob.buffer);
+          blob[0] = 0x41; blob[1] = 0x49; blob[2] = 0x44; blob[3] = 0x56;
+          blob[4] = 1; blob[5] = fps;
+          dv.setUint16(6, WIDTH, true); dv.setUint16(8, HEIGHT, true);
+          dv.setUint32(10, count, true); dv.setUint16(14, KF_INTERVAL, true);
+          blob.set(textEnc.encode('CAM_SHOT').slice(0, 15), 16);
+          let off = 32;
+          for (const p of camRecPackets) { blob.set(p, off); off += p.length; }
+          await uploadAidvBytes(`cam_${Math.floor(Date.now() / 1000) % 10000}.aidv`, blob);
+          return;
+        }
+        const { packed, rgb } = processCurrentVideoFrame(false);
+        const f = camRecPackets.length;
+        const isKey = (f % KF_INTERVAL === 0);
+        if (isKey) diff.set(packed); else for (let i = 0; i < FRAME_BYTES; i++) diff[i] = packed[i] ^ prev[i];
+        const { isRaw, payload } = encodeRle(diff);
+        const pkt = new Uint8Array(6 + payload.length);
+        pkt[0] = (isKey ? 0x01 : 0) | (isRaw ? 0x02 : 0);
+        pkt[1] = rgb[0]; pkt[2] = rgb[1]; pkt[3] = rgb[2];
+        pkt[4] = payload.length & 0xFF; pkt[5] = (payload.length >> 8) & 0xFF;
+        pkt.set(payload, 6);
+        camRecPackets.push(pkt);
+        prev.set(packed);
+        setStatus(`Recording camera: ${f + 1} frames (${((performance.now()-camRecStartMs)/1000).toFixed(1)}s)`);
+      }, Math.round(1000 / fps));
+    } else {
+      camRecording = false;
+      btnCamRec.textContent = 'Record Clip';
+    }
   });
 
   btnFlashFw.addEventListener('click', async () => {

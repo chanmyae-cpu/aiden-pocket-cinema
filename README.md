@@ -7,11 +7,13 @@
 - **Local USB Bridge (Brave / Any Browser):** Run `start_studio.bat` → opens `http://127.0.0.1:8765` (also works automatically when using the `.html` file directly or GitHub Pages alongside `studio_server.py`).
 
 ## Features
-- **`.aidv` v1 Micro-Codec** — Native SSD1306 vertical-page framebuffer (`1024 B/frame`) with temporal XOR-delta + Byte-RLE compression (`3–6×` smaller on stable scenes) and per-frame RGB Ambilight metadata.
+- **`.aidv` v2 Temporal 3-Shade Grayscale** — Two-plane (`Plane A` / `Plane B`) `~55 Hz` flickering grayscale with local contrast enhancement for richer faces and shadows, plus full backward compatibility with `.aidv` v1 (`1024 B/frame` XOR-delta Byte-RLE).
 - **Hidden Multi-Clip LittleFS Vault (`1.875 MB`)** — Uses ESP32 `no_ota` partitioning (`2 MB` app + `1.875 MB` LittleFS) with animated `40×24` preview thumbnails inside the vault.
+- **Phone Companion Hub & Synced Audio** — Connect to your home Wi-Fi with password (via **Phone Setup AP** `AIDEN-CINEMA / aiden1234` or the **On-OLED Mini-Keyboard**). Built-in mobile web app (`http://<ESP32-IP>` or `http://aiden.local`) supports wireless `.aidv` upload/download, LAN sharing, and **phone-synced stereo audio** locked to the ESP32 OLED timestamp.
+- **Phone / PC Camera Viewfinder & Recorder** — Open the Studio over HTTPS (GitHub Pages) or `http://127.0.0.1:8765` to preview your camera live on the OLED and record clips straight into the ESP32 Vault.
+- **Local `/24` LAN Device & Service Scanner** — Built into **`LAN Hub → Scan LAN Devices`** to discover local network devices and common sharing/web ports (`80, 443, 8080, 8765, 8000, 445, 22`).
 - **60 FPS `"AIDEN"` Boot Intro** — Glowing eyes rush + blink → slash splatter → viscous dripping blood curtain → `"AIDEN"` revealed (`800 kHz` auto-probed I2C, press `OK` or `LEFT` to skip).
-- **Stealth Disguise & Instant Boss-Key** — Normal 7-item passive RF scanner menu (`Scanner`, `Analyzer`, `BLE Scan`, `WiFi Scan`, `Hardware`, `About`, `Setting`). No Vault icon is shown in the main menu.
-- **100% Offline Converter Studio** — Single self-contained `index.html` with zero external CDN requests. Trims, crops (`2:1 Full Screen` / `Fit` / `Zoom`), dithers (`Smooth Skin & Low-Light`, `Cinema Film`, `Crisp Anime Ink`, `Night X-Ray`), previews in real time, and uploads over USB at `921600` baud.
+- **Stealth Disguise & Instant Boss-Key** — Normal 8-item passive RF menu (`Scanner`, `Analyzer`, `BLE Scan`, `WiFi Scan`, `LAN Hub`, `Hardware`, `About`, `Setting`). No Vault icon is shown in the main menu.
 
 ## Hardware Pinout (`ESP32` / `Node32s`)
 | Part | Pins |
@@ -76,7 +78,8 @@ python tests/test_aidv_codec.py
 │   ├── bin/                          # Pre-built no_ota binaries (2MB app + 1.875MB FS)
 │   └── aiden_pocket_cinema/
 │       ├── aiden_pocket_cinema.ino   # ESP32 main firmware + 60fps AIDEN intro
-│       ├── aidv_vault.h              # LittleFS Vault, streaming player & USB server
+│       ├── aidv_vault.h              # LittleFS Vault, v1/v2 grayscale player & USB server
+│       ├── lan_companion.h           # Wi-Fi manager, Phone Hub web app & LAN scanner
 │       └── icon.h                    # Monochrome XBMP menu icons
 └── SPEC.md                           # .aidv v1 binary format & serial protocol spec
 ```

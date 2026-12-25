@@ -16,6 +16,7 @@ from aidv_codec import (
     decode_from_keyframe,
     decode_rle,
     encode_aidv,
+    encode_aidv_v2,
     encode_rle,
 )
 
@@ -116,10 +117,46 @@ def test_long_literal_boundary():
     print("PASS test_long_literal_boundary")
 
 
+def test_v2_temporal_grayscale_roundtrip_and_seek():
+    planes_a, planes_b, rgbs = [], [], []
+    for f in range(40):
+        pa = bytearray(FRAME_BYTES)
+        pb = bytearray(FRAME_BYTES)
+        shift = (f * 3) % 128
+        for x in range(128):
+            col = (x + shift) % 128
+            for y in range(64):
+                idx = (y >> 3) * 128 + x
+                bit = 1 << (y & 7)
+                if col >= 42:      # mid-gray + white
+                    pa[idx] |= bit
+                if col >= 85:      # white highlights only
+                    pb[idx] |= bit
+        planes_a.append(bytes(pa))
+        planes_b.append(bytes(pb))
+        rgbs.append((f * 6 % 256, 80, 160))
+
+    blob = encode_aidv_v2(planes_a, planes_b, rgbs, fps=15, title="GRAY_V2_DEMO", keyframe_interval=15)
+    dec = decode_aidv(blob)
+    assert dec["version"] == 2
+    assert dec["title"] == "GRAY_V2_DEMO"
+    assert dec["frame_count"] == 40
+    assert dec["planes_a"] == planes_a
+    assert dec["planes_b"] == planes_b
+    assert dec["rgbs"] == rgbs
+    assert [k[0] for k in dec["keyframe_offsets"]] == [0, 15, 30]
+
+    seek_idx, seek_off = dec["keyframe_offsets"][1]
+    assert decode_from_keyframe(blob, seek_idx, seek_off, 10) == planes_a[15:25]
+    raw_v2 = 40 * FRAME_BYTES * 2
+    print(f"PASS test_v2_temporal_grayscale_roundtrip_and_seek (encoded={len(blob)}B vs raw2={raw_v2}B, ratio={len(blob)/raw_v2:.2%})")
+
+
 if __name__ == "__main__":
     test_stationary_all_zeros()
     test_solid_and_alternating_patterns()
     test_random_noise_raw_fallback()
     test_50_frame_sequence_and_seek()
     test_long_literal_boundary()
+    test_v2_temporal_grayscale_roundtrip_and_seek()
     print("ALL TESTS PASSED")

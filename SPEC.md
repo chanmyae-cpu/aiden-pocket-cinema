@@ -7,7 +7,7 @@ Adds a hidden, multi-clip **`128×64` LittleFS Video Vault** to the passive ESP3
 - **Native Framebuffer**: `1024 bytes` (`8` vertical pages × `128` columns), `idx = (y >> 3) * 128 + x`, `bit = 1 << (y & 7)` (direct blit to `u8g2.getBufferPtr()`).
 - **File Header (`32 bytes`, LE)**:
   - `0..3`: Magic `"AIDV"`
-  - `4`: `uint8_t version = 1`
+  - `4`: `uint8_t version = 1` (1-bit) or `2` (3-shade temporal grayscale: 2 packets per frame)
   - `5`: `uint8_t fps` (`1..60`)
   - `6..7`: `uint16_t width = 128`
   - `8..9`: `uint16_t height = 64`
@@ -24,15 +24,40 @@ Adds a hidden, multi-clip **`128×64` LittleFS Video Vault** to the passive ESP3
   - `0xC0..0xFF`: literal-run of `(ctrl - 0xC0 + 1)` raw bytes (`1..64`)
   - Falls back to raw `1024` bytes (`flags |= 0x02`) if compressed length `>= 1024`.
 
+## `.aidv` v2 Temporal 3-Shade Grayscale (`version = 2`)
+- Uses the exact same 32-byte header (`version = 2`) and 6-byte packet header.
+- Each video frame `i` stores **2 consecutive packets**:
+  - **Packet A (`Plane A`)**: lit pixels for both **Mid-Gray** and **White** (`1` = on, `0` = black).
+  - **Packet B (`Plane B`)**: lit pixels for **White highlights only** (`1` = solid white, `0` = mid-gray or black).
+- Both planes XOR independently against their own previous plane buffer (`prevA` / `prevB`).
+- At playback, the ESP32 alternates `Plane A` and `Plane B` every `18 ms` (~55 Hz):
+  - `(0, 0)` → Black
+  - `(1, 0)` → Smooth Mid-Gray (50% duty cycle)
+  - `(1, 1)` → Crisp White (100% duty cycle)
+
 ## USB Serial Vault Protocol (`921600` baud, newline-terminated)
 - `AIDV_PING` → `AIDV_PONG`
-- `AIDV_INFO` → single-line JSON `{ok,total,used,files:[{name,size,title,frames,fps}]}`
+- `AIDV_INFO` → single-line JSON `{ok,total,used,files:[{name,size,title,frames,fps,ver}]}`
+- `AIDV_STATE` → single-line JSON `{playing,paused,clip,title,frame,total,fps,sec,speed}`
+- `AIDV_LIVE <sum16>` + `1027` raw bytes (`1024` frame + `r,g,b`) → `ACK` | `NAK` (renders live OLED camera viewfinder frame)
 - `AIDV_BEGIN <filename> <totalBytes>` → `READY` | `ERR <reason>`
 - `AIDV_CHUNK <len> <sum16>` + `<len>` raw bytes → `ACK` | `NAK`
 - `AIDV_END` → `DONE` | `ERR <reason>`
 - `AIDV_PLAY <filename>` → `OK` | `ERR <reason>`
 - `AIDV_DEL <filename>` → `OK` | `ERR <reason>`
 - `AIDV_WIPE` → `OK`
+
+## Wi-Fi Phone Companion HTTP API (port `80`, CORS enabled)
+- `GET /` → embedded mobile-friendly Phone Companion web app (Vault, Synced Audio, Wi-Fi & LAN)
+- `GET /api/vault` → same JSON as `AIDV_INFO`
+- `POST /api/upload?name=<clip.aidv>` → multipart/stream upload straight to LittleFS
+- `GET /api/download?name=<clip.aidv>` → download clip for LAN sharing
+- `POST /api/play?name=<clip.aidv>` / `POST /api/delete?name=<clip.aidv>` / `POST /api/wipe`
+- `GET /api/state` → live playback sync JSON (`sec`, `paused`, `speed`, `clip`)
+- `POST /api/ctrl?action=play|pause|toggle|seek|stop&sec=<t>` → remote control
+- `POST /api/frame?r=<0..255>&g=<0..255>&b=<0..255>` → raw `1024`-byte live OLED frame
+- `GET /api/wifi/scan` / `POST /api/wifi/connect` (`ssid`, `password`)
+- `GET /api/lan` → cached discovered local `/24` devices and open sharing/web ports (`80, 443, 8080, 8765, 8000, 445, 22`)
 
 ## Stealth Disguise & Controls
 - **Main Menu**: Normal 7-item icon menu (`Scanner`, `Analyzer`, `BLE Scan`, `WiFi Scan`, `Hardware`, `About`, `Setting`). No Vault icon visible.

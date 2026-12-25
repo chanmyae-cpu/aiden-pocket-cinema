@@ -16,6 +16,7 @@ extern bool neoPixelActive;
 // ============================================================
 static const uint8_t  AIDV_MAGIC[4]     = { 'A', 'I', 'D', 'V' };
 static const uint8_t  AIDV_VERSION      = 1;
+static const uint8_t  AIDV_VERSION_V2   = 2;
 static const uint16_t AIDV_WIDTH        = 128;
 static const uint16_t AIDV_HEIGHT       = 64;
 static const size_t   AIDV_FRAME_BYTES  = 1024;
@@ -33,6 +34,7 @@ struct VaultClip {
   uint32_t size;
   uint32_t frameCount;
   uint8_t fps;
+  uint8_t version; // 1 = 1-bit, 2 = 3-shade temporal grayscale
   uint16_t kfInterval;
 };
 
@@ -56,18 +58,23 @@ static int thumbClipIdx = -1;
 static uint32_t thumbFrameIdx = 0;
 static uint32_t thumbFrameCount = 0;
 static uint8_t thumbFps = 15;
+static uint8_t thumbVersion = 1;
 static unsigned long thumbNextMs = 0;
 static uint8_t thumbFrameBuf[AIDV_FRAME_BYTES];
 
 // Active full-screen player state
 static File playFile;
+static bool playActive = false;
 static char playClipName[28] = "";
 static char playTitle[16] = "";
 static uint32_t playFrameCount = 0;
 static uint32_t playFrameIdx = 0;
 static uint8_t playFps = 15;
+static uint8_t playVersion = 1;
 static uint16_t playKfInterval = 15;
 static uint32_t playNextFrameUs = 0;
+static uint32_t playNextPhaseUs = 0;
+static bool playShowPlaneB = false;
 static bool playPaused = false;
 static uint8_t playSpeedMode = 0;   // 0=1.0x, 1=1.5x, 2=0.5x
 static uint8_t playVisualMode = 0;  // 0=Stealth(LED off), 1=Ambilight, 2=Invert
@@ -83,8 +90,10 @@ static uint32_t resumeFrameIdx = 0;
 
 // Shared codec & serial transfer buffers
 static uint8_t aidvFrameBuf[AIDV_FRAME_BYTES];
+static uint8_t aidvFrameBufB[AIDV_FRAME_BYTES];
 static uint8_t aidvPayloadBuf[AIDV_FRAME_BYTES];
 static uint8_t aidvDiffBuf[AIDV_FRAME_BYTES];
+static uint8_t aidvLiveBuf[AIDV_FRAME_BYTES + 3];
 
 // USB Upload state
 static bool aidvUploading = false;
@@ -271,10 +280,11 @@ static bool readAidvHeader(File& f, VaultClip& clip) {
   uint8_t hdr[AIDV_HEADER_SIZE];
   if (f.read(hdr, AIDV_HEADER_SIZE) != AIDV_HEADER_SIZE) return false;
   if (memcmp(hdr, AIDV_MAGIC, 4) != 0) return false;
-  if (hdr[4] != AIDV_VERSION) return false;
+  if (hdr[4] != AIDV_VERSION && hdr[4] != AIDV_VERSION_V2) return false;
   uint16_t w = readU16LE(hdr + 6);
   uint16_t h = readU16LE(hdr + 8);
   if (w != AIDV_WIDTH || h != AIDV_HEIGHT) return false;
+  clip.version = hdr[4];
   clip.fps = hdr[5] == 0 ? 15 : hdr[5];
   clip.frameCount = readU32LE(hdr + 10);
   clip.kfInterval = readU16LE(hdr + 14);
@@ -468,6 +478,7 @@ static void updateVaultThumbnail() {
     thumbFrameIdx = 0;
     thumbFrameCount = tmp.frameCount;
     thumbFps = tmp.fps == 0 ? 15 : tmp.fps;
+    thumbVersion = tmp.version;
     memset(thumbFrameBuf, 0, sizeof(thumbFrameBuf));
     thumbNextMs = 0;
   }
@@ -497,6 +508,13 @@ static void updateVaultThumbnail() {
     return;
   }
   decodeAidvPayloadInto(thumbFrameBuf, aidvPayloadBuf, plen, flags);
+  if (thumbVersion == AIDV_VERSION_V2) {
+    // Skip plane B packet during tiny thumbnail preview
+    if (thumbFile.read(pktHdr, AIDV_PKT_HDR_SIZE) == AIDV_PKT_HDR_SIZE) {
+      uint16_t plenB = readU16LE(pktHdr + 4);
+      thumbFile.seek(thumbFile.position() + plenB);
+    }
+  }
   thumbFrameIdx++;
 }
 
@@ -580,25 +598,30 @@ static void buildKeyframeIndex() {
   uint32_t pos = AIDV_HEADER_SIZE;
   playFile.seek(pos);
   uint8_t pktHdr[AIDV_PKT_HDR_SIZE];
+  int planesPerFrame = (playVersion == AIDV_VERSION_V2) ? 2 : 1;
 
   for (uint32_t i = 0; i < playFrameCount; i++) {
-    if (playFile.read(pktHdr, AIDV_PKT_HDR_SIZE) != AIDV_PKT_HDR_SIZE) break;
-    uint8_t flags = pktHdr[0];
-    uint16_t plen = readU16LE(pktHdr + 4);
-    if ((flags & AIDV_FLAG_KEY) && playKfCount < MAX_KEYFRAMES) {
-      playKeyframes[playKfCount].frameIdx = i;
-      playKeyframes[playKfCount].byteOffset = pos;
-      playKfCount++;
+    uint32_t frameStart = pos;
+    bool ok = true;
+    for (int p = 0; p < planesPerFrame; p++) {
+      if (playFile.read(pktHdr, AIDV_PKT_HDR_SIZE) != AIDV_PKT_HDR_SIZE) { ok = false; break; }
+      uint8_t flags = pktHdr[0];
+      uint16_t plen = readU16LE(pktHdr + 4);
+      if (p == 0 && (flags & AIDV_FLAG_KEY) && playKfCount < MAX_KEYFRAMES) {
+        playKeyframes[playKfCount].frameIdx = i;
+        playKeyframes[playKfCount].byteOffset = frameStart;
+        playKfCount++;
+      }
+      pos += AIDV_PKT_HDR_SIZE + plen;
+      if (!playFile.seek(pos)) { ok = false; break; }
     }
-    pos += AIDV_PKT_HDR_SIZE + plen;
-    if (!playFile.seek(pos)) break;
+    if (!ok) break;
   }
   playFile.seek(AIDV_HEADER_SIZE);
 }
 
 static bool seekToFrame(uint32_t targetFrame) {
   if (!playFile || playKfCount == 0) return false;
-  // Find latest keyframe <= targetFrame
   int kf = 0;
   for (int i = 0; i < playKfCount; i++) {
     if (playKeyframes[i].frameIdx <= targetFrame) kf = i;
@@ -607,13 +630,17 @@ static bool seekToFrame(uint32_t targetFrame) {
   playFile.seek(playKeyframes[kf].byteOffset);
   playFrameIdx = playKeyframes[kf].frameIdx;
   memset(aidvFrameBuf, 0, sizeof(aidvFrameBuf));
+  memset(aidvFrameBufB, 0, sizeof(aidvFrameBufB));
 
+  int planesPerFrame = (playVersion == AIDV_VERSION_V2) ? 2 : 1;
   uint8_t pktHdr[AIDV_PKT_HDR_SIZE];
   while (playFrameIdx < targetFrame && playFrameIdx < playFrameCount) {
-    if (playFile.read(pktHdr, AIDV_PKT_HDR_SIZE) != AIDV_PKT_HDR_SIZE) return false;
-    uint16_t plen = readU16LE(pktHdr + 4);
-    if (plen == 0 || plen > AIDV_FRAME_BYTES || playFile.read(aidvPayloadBuf, plen) != plen) return false;
-    decodeAidvPayloadInto(aidvFrameBuf, aidvPayloadBuf, plen, pktHdr[0]);
+    for (int p = 0; p < planesPerFrame; p++) {
+      if (playFile.read(pktHdr, AIDV_PKT_HDR_SIZE) != AIDV_PKT_HDR_SIZE) return false;
+      uint16_t plen = readU16LE(pktHdr + 4);
+      if (plen == 0 || plen > AIDV_FRAME_BYTES || playFile.read(aidvPayloadBuf, plen) != plen) return false;
+      decodeAidvPayloadInto(p == 0 ? aidvFrameBuf : aidvFrameBufB, aidvPayloadBuf, plen, pktHdr[0]);
+    }
     playFrameIdx++;
   }
   return true;
@@ -644,8 +671,11 @@ static bool openPlayerClip(const char* baseName, bool allowResume) {
   strncpy(playTitle, meta.title, sizeof(playTitle) - 1);
   playFrameCount = meta.frameCount;
   playFps = meta.fps == 0 ? 15 : meta.fps;
+  playVersion = meta.version;
   playKfInterval = meta.kfInterval;
   playPaused = false;
+  playActive = true;
+  playShowPlaneB = false;
   playSpeedMode = 0;
   playVisualMode = 0; // Stealth LED OFF by default!
   setVaultLed(0, 0, 0);
@@ -662,12 +692,17 @@ static bool openPlayerClip(const char* baseName, bool allowResume) {
     playFile.seek(AIDV_HEADER_SIZE);
     playFrameIdx = 0;
     memset(aidvFrameBuf, 0, sizeof(aidvFrameBuf));
+    memset(aidvFrameBufB, 0, sizeof(aidvFrameBufB));
   }
 
-  playNextFrameUs = micros();
+  uint32_t nowUs = micros();
+  playNextFrameUs = nowUs;
+  playNextPhaseUs = nowUs + 18000UL;
   playOsdUntilMs = millis() + 1500;
   Serial.print("[PLAYER] Playing ");
   Serial.print(path);
+  Serial.print(" v");
+  Serial.print(playVersion);
   Serial.print(" frame=");
   Serial.print(playFrameIdx);
   Serial.print("/");
@@ -682,8 +717,78 @@ static void stopPlayer(bool saveResume) {
     strncpy(resumeClipName, playClipName, sizeof(resumeClipName) - 1);
     resumeFrameIdx = playFrameIdx;
   }
+  playActive = false;
   closePlayFile();
   setVaultLed(0, 0, 0);
+}
+
+static float getPlaySpeedMultiplier() {
+  if (playSpeedMode == 1) return 1.5f;
+  if (playSpeedMode == 2) return 0.5f;
+  return 1.0f;
+}
+
+static String getPlayStateJson() {
+  float sec = (playFps > 0) ? ((float)playFrameIdx / (float)playFps) : 0.0f;
+  String json = "{\"playing\":";
+  json += (playActive && playFile) ? "true" : "false";
+  json += ",\"paused\":";
+  json += playPaused ? "true" : "false";
+  json += ",\"clip\":\"";
+  json += playClipName;
+  json += "\",\"title\":\"";
+  for (int k = 0; playTitle[k] != '\0'; k++) {
+    char c = playTitle[k];
+    if (c == '"' || c == '\\') json += '\\';
+    json += c;
+  }
+  json += "\",\"frame\":";
+  json += playFrameIdx;
+  json += ",\"total\":";
+  json += playFrameCount;
+  json += ",\"fps\":";
+  json += playFps;
+  json += ",\"ver\":";
+  json += playVersion;
+  json += ",\"sec\":";
+  json += String(sec, 2);
+  json += ",\"speed\":";
+  json += String(getPlaySpeedMultiplier(), 2);
+  json += "}";
+  return json;
+}
+
+static void remotePlayCtrl(const String& action, float seekSec) {
+  if (action == "play") {
+    playPaused = false;
+    playNextFrameUs = micros();
+    playOsdUntilMs = millis() + 1000;
+  } else if (action == "pause") {
+    playPaused = true;
+    playOsdUntilMs = millis() + 1500;
+  } else if (action == "toggle") {
+    playPaused = !playPaused;
+    playNextFrameUs = micros();
+    playOsdUntilMs = millis() + 1500;
+  } else if (action == "seek" && playFile && playFps > 0) {
+    int32_t target = (int32_t)(seekSec * playFps);
+    if (target < 0) target = 0;
+    if ((uint32_t)target >= playFrameCount) target = playFrameCount > 0 ? playFrameCount - 1 : 0;
+    seekToFrame((uint32_t)target);
+    playNextFrameUs = micros();
+    playOsdUntilMs = millis() + 1000;
+  } else if (action == "stop") {
+    stopPlayer(true);
+    if (aidvOnDoneCb) aidvOnDoneCb();
+  }
+}
+
+static void renderLiveFrame(const uint8_t* frame1024, uint8_t r, uint8_t g, uint8_t b) {
+  memcpy(u8g2.getBufferPtr(), frame1024, AIDV_FRAME_BYTES);
+  u8g2.sendBuffer();
+  if (r || g || b) {
+    setVaultLed(r >> 2, g >> 2, b >> 2);
+  }
 }
 
 static uint32_t effectiveFrameIntervalUs() {
@@ -695,21 +800,20 @@ static uint32_t effectiveFrameIntervalUs() {
 
 static void renderPlayerFrame(bool drawOsd) {
   uint8_t* fb = u8g2.getBufferPtr();
+  const uint8_t* src = (playVersion == AIDV_VERSION_V2 && playShowPlaneB) ? aidvFrameBufB : aidvFrameBuf;
   if (playVisualMode == 2) {
-    for (size_t i = 0; i < AIDV_FRAME_BYTES; i++) fb[i] = ~aidvFrameBuf[i];
+    for (size_t i = 0; i < AIDV_FRAME_BYTES; i++) fb[i] = ~src[i];
   } else {
-    memcpy(fb, aidvFrameBuf, AIDV_FRAME_BYTES);
+    memcpy(fb, src, AIDV_FRAME_BYTES);
   }
 
   if (playVisualMode == 1) {
-    // Gentle brightness scaling so NeoPixel Ambilight isn't blinding
     setVaultLed(playLastR >> 2, playLastG >> 2, playLastB >> 2);
   } else {
     setVaultLed(0, 0, 0);
   }
 
   if (drawOsd) {
-    // Compact bottom OSD bar
     u8g2.setDrawColor(0);
     u8g2.drawBox(0, 52, 128, 12);
     u8g2.setDrawColor(1);
@@ -720,15 +824,14 @@ static void renderPlayerFrame(bool drawOsd) {
     uint32_t totSec = playFps > 0 ? (playFrameCount / playFps) : 0;
     const char* spd = (playSpeedMode == 1) ? "1.5x" : (playSpeedMode == 2 ? "0.5x" : "1.0x");
     const char* mod = (playVisualMode == 1) ? "LED" : (playVisualMode == 2 ? "INV" : "STL");
-    char osd[36];
-    snprintf(osd, sizeof(osd), "%s %02lu:%02lu/%02lu:%02lu %s %s",
+    char osd[38];
+    snprintf(osd, sizeof(osd), "%s %02lu:%02lu/%02lu:%02lu %s %s%s",
              playPaused ? "||" : "|>",
              (unsigned long)(curSec / 60), (unsigned long)(curSec % 60),
              (unsigned long)(totSec / 60), (unsigned long)(totSec % 60),
-             spd, mod);
+             spd, mod, playVersion == AIDV_VERSION_V2 ? " G" : "");
     u8g2.drawStr(2, 60, osd);
 
-    // Thin progress bar along bottom edge
     int progW = playFrameCount > 0 ? (int)((playFrameIdx * 128UL) / playFrameCount) : 0;
     if (progW > 128) progW = 128;
     u8g2.drawHLine(0, 63, progW);
@@ -768,34 +871,56 @@ static void tickPlayer(bool up, bool down, bool ok, bool right) {
     redraw = true;
   }
 
+  uint32_t nowUs = micros();
   if (!playPaused) {
-    uint32_t nowUs = micros();
     if ((int32_t)(nowUs - playNextFrameUs) >= 0) {
       if (playFrameIdx >= playFrameCount) {
         playFile.seek(AIDV_HEADER_SIZE);
         playFrameIdx = 0;
         memset(aidvFrameBuf, 0, sizeof(aidvFrameBuf));
+        memset(aidvFrameBufB, 0, sizeof(aidvFrameBufB));
       }
 
       uint8_t pktHdr[AIDV_PKT_HDR_SIZE];
-      if (playFile.read(pktHdr, AIDV_PKT_HDR_SIZE) == AIDV_PKT_HDR_SIZE) {
-        uint8_t flags = pktHdr[0];
-        playLastR = pktHdr[1];
-        playLastG = pktHdr[2];
-        playLastB = pktHdr[3];
-        uint16_t plen = readU16LE(pktHdr + 4);
-        if (plen > 0 && plen <= AIDV_FRAME_BYTES && playFile.read(aidvPayloadBuf, plen) == plen) {
-          decodeAidvPayloadInto(aidvFrameBuf, aidvPayloadBuf, plen, flags);
-          playFrameIdx++;
-          redraw = true;
+      bool frameOk = true;
+      int planesPerFrame = (playVersion == AIDV_VERSION_V2) ? 2 : 1;
+      for (int p = 0; p < planesPerFrame; p++) {
+        if (playFile.read(pktHdr, AIDV_PKT_HDR_SIZE) == AIDV_PKT_HDR_SIZE) {
+          uint8_t flags = pktHdr[0];
+          if (p == 0) {
+            playLastR = pktHdr[1];
+            playLastG = pktHdr[2];
+            playLastB = pktHdr[3];
+          }
+          uint16_t plen = readU16LE(pktHdr + 4);
+          if (plen > 0 && plen <= AIDV_FRAME_BYTES && playFile.read(aidvPayloadBuf, plen) == plen) {
+            decodeAidvPayloadInto(p == 0 ? aidvFrameBuf : aidvFrameBufB, aidvPayloadBuf, plen, flags);
+          } else {
+            frameOk = false;
+            break;
+          }
         } else {
-          playFrameIdx = playFrameCount; // loop cleanly next tick
+          frameOk = false;
+          break;
         }
+      }
+      if (frameOk) {
+        playFrameIdx++;
+        playShowPlaneB = false;
+        playNextPhaseUs = nowUs + 18000UL;
+        redraw = true;
       } else {
         playFrameIdx = playFrameCount;
       }
       playNextFrameUs = nowUs + effectiveFrameIntervalUs();
     }
+  }
+
+  // ~55 Hz temporal 3-shade grayscale flicker between Plane A and Plane B
+  if (playVersion == AIDV_VERSION_V2 && (int32_t)(nowUs - playNextPhaseUs) >= 0) {
+    playShowPlaneB = !playShowPlaneB;
+    playNextPhaseUs = nowUs + 18000UL;
+    redraw = true;
   }
 
   if (redraw) {
@@ -928,37 +1053,42 @@ static bool readExactBytes(uint8_t* dst, size_t len, uint32_t timeoutMs = 2000) 
   return got == len;
 }
 
-static void sendVaultInfoJson() {
+static String getVaultInfoJson() {
   if (!vaultMounted) {
-    Serial.println("{\"ok\":false,\"error\":\"no_fs\"}");
-    return;
+    return "{\"ok\":false,\"error\":\"no_fs\"}";
   }
   loadVaultList();
-  Serial.print("{\"ok\":true,\"total\":");
-  Serial.print((uint32_t)LittleFS.totalBytes());
-  Serial.print(",\"used\":");
-  Serial.print((uint32_t)LittleFS.usedBytes());
-  Serial.print(",\"files\":[");
+  String json = "{\"ok\":true,\"total\":";
+  json += (uint32_t)LittleFS.totalBytes();
+  json += ",\"used\":";
+  json += (uint32_t)LittleFS.usedBytes();
+  json += ",\"files\":[";
   for (int i = 0; i < vaultClipCount; i++) {
-    if (i > 0) Serial.print(",");
-    Serial.print("{\"name\":\"");
-    Serial.print(vaultClips[i].name);
-    Serial.print("\",\"size\":");
-    Serial.print(vaultClips[i].size);
-    Serial.print(",\"title\":\"");
-    // Escape quotes/backslashes if any
+    if (i > 0) json += ",";
+    json += "{\"name\":\"";
+    json += vaultClips[i].name;
+    json += "\",\"size\":";
+    json += vaultClips[i].size;
+    json += ",\"title\":\"";
     for (int k = 0; vaultClips[i].title[k] != '\0'; k++) {
       char c = vaultClips[i].title[k];
-      if (c == '"' || c == '\\') Serial.print('\\');
-      Serial.print(c);
+      if (c == '"' || c == '\\') json += '\\';
+      json += c;
     }
-    Serial.print("\",\"frames\":");
-    Serial.print(vaultClips[i].frameCount);
-    Serial.print(",\"fps\":");
-    Serial.print(vaultClips[i].fps);
-    Serial.print("}");
+    json += "\",\"frames\":";
+    json += vaultClips[i].frameCount;
+    json += ",\"fps\":";
+    json += vaultClips[i].fps;
+    json += ",\"ver\":";
+    json += vaultClips[i].version;
+    json += "}";
   }
-  Serial.println("]}");
+  json += "]}";
+  return json;
+}
+
+static void sendVaultInfoJson() {
+  Serial.println(getVaultInfoJson());
 }
 
 static void handleAidvSerial() {
@@ -974,6 +1104,34 @@ static void handleAidvSerial() {
 
   if (strcmp(line, "AIDV_INFO") == 0) {
     sendVaultInfoJson();
+    return;
+  }
+
+  if (strcmp(line, "AIDV_STATE") == 0) {
+    Serial.println(getPlayStateJson());
+    return;
+  }
+
+  if (strncmp(line, "AIDV_LIVE ", 10) == 0) {
+    unsigned int expectedSum = 0;
+    if (sscanf(line + 10, "%u", &expectedSum) != 1) {
+      Serial.println("NAK");
+      return;
+    }
+    if (!readExactBytes(aidvLiveBuf, AIDV_FRAME_BYTES + 3, 1500)) {
+      Serial.println("NAK");
+      return;
+    }
+    uint16_t sum = 0;
+    for (size_t i = 0; i < AIDV_FRAME_BYTES + 3; i++) {
+      sum = (uint16_t)(sum + aidvLiveBuf[i]);
+    }
+    if (sum != (uint16_t)(expectedSum & 0xFFFF)) {
+      Serial.println("NAK");
+      return;
+    }
+    renderLiveFrame(aidvLiveBuf, aidvLiveBuf[1024], aidvLiveBuf[1025], aidvLiveBuf[1026]);
+    Serial.println("ACK");
     return;
   }
 

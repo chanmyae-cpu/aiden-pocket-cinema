@@ -13,6 +13,7 @@
 
 #include "icon.h"
 #include "aidv_vault.h"
+#include "lan_companion.h"
 
 // ============================================================
 // Pin definitions (Yellow Purple / nRFBox v2.5.0 schematic)
@@ -317,11 +318,15 @@ enum ScreenMode {
   SCR_ANALYZER,
   SCR_BLE,
   SCR_WIFI,
+  SCR_WIFI_KB,
+  SCR_LAN_HUB,
+  SCR_LAN_SCAN,
   SCR_HWCHECK,
   SCR_ABOUT,
   SCR_SETTINGS,
   SCR_VAULT,
-  SCR_PLAYER
+  SCR_PLAYER,
+  SCR_LIVE
 };
 
 ScreenMode currentScreen = SCR_MENU;
@@ -334,19 +339,24 @@ void onAidvPlayFromSerial() {
   renderPlayerFrame(true);
 }
 
+void onLanLiveFrame() {
+  currentScreen = SCR_LIVE;
+}
+
 void drawMenu();
 void onAidvTransferDone() {
   currentScreen = SCR_MENU;
   drawMenu();
 }
 
-static const int MENU_COUNT = 7;
+static const int MENU_COUNT = 8;
 
 static const char* MENU_ITEMS[MENU_COUNT] = {
   "Scanner",
   "Analyzer",
   "BLE Scan",
   "WiFi Scan",
+  "LAN Hub",
   "Hardware",
   "About",
   "Setting"
@@ -357,6 +367,7 @@ static const unsigned char* MENU_ICONS[MENU_COUNT] = {
   bitmap_icon_analyzer,
   bitmap_icon_ble,
   bitmap_icon_wifi,
+  bitmap_icon_signal,
   bitmap_icon_stat,
   bitmap_icon_about,
   bitmap_icon_setting
@@ -588,7 +599,7 @@ void drawWifiScreen() {
     u8g2.drawStr(0, 42, buf);
     snprintf(buf, sizeof(buf), "ENC: %s", WiFi.encryptionType(wifiSel) == WIFI_AUTH_OPEN ? "OPEN" : "SECURED");
     u8g2.drawStr(0, 52, buf);
-    u8g2.drawStr(0, 63, "LEFT: List");
+    u8g2.drawStr(0, 63, "OK:Connect  LEFT:List");
   } else {
     char header[28];
     snprintf(header, sizeof(header), "WiFi (%d) OK:Info", wifiCount);
@@ -1249,6 +1260,7 @@ void setup() {
 
   // Mount LittleFS Private Video Vault & seed procedural demo if empty
   initAidvVault(onAidvPlayFromSerial, onAidvTransferDone);
+  initLanCompanion(onAidvPlayFromSerial, onLanLiveFrame);
 
   // 60 FPS Eyes -> Blood Splatter -> Dripping Blood -> "AIDEN" intro
   Serial.println("[INTRO] Starting 60fps AIDEN intro...");
@@ -1262,8 +1274,9 @@ void setup() {
 unsigned long lastDrawMs = 0;
 
 void loop() {
-  // Always service USB Serial vault protocol (921600 baud)
+  // Always service USB Serial vault protocol (921600 baud) and active Wi-Fi Phone Hub
   handleAidvSerial();
+  handleLanServer();
   if (aidvUploading) return;
 
   bool up    = pressedEdge(btnUp);
@@ -1296,14 +1309,18 @@ void loop() {
           runWifiScan();
           drawWifiScreen();
         } else if (menuIndex == 4) {
+          currentScreen = SCR_LAN_HUB;
+          lanHubMenuIdx = 0;
+          drawLanHubScreen();
+        } else if (menuIndex == 5) {
           currentScreen = SCR_HWCHECK;
           refreshRadios();
           drawHwCheckScreen();
-        } else if (menuIndex == 5) {
+        } else if (menuIndex == 6) {
           aboutSecretIdx = 0;
           currentScreen = SCR_ABOUT;
           drawAboutScreen();
-        } else if (menuIndex == 6) {
+        } else if (menuIndex == 7) {
           currentScreen = SCR_SETTINGS;
           drawSettingsScreen();
         }
@@ -1367,6 +1384,23 @@ void loop() {
           currentScreen = SCR_MENU;
           drawMenu();
         }
+      } else if (wifiDetail && ok && wifiCount > 0) {
+        String ssid = WiFi.SSID(wifiSel);
+        if (WiFi.encryptionType(wifiSel) == WIFI_AUTH_OPEN) {
+          u8g2.clearBuffer();
+          u8g2.setFont(u8g2_font_6x10_tf);
+          u8g2.drawStr(12, 32, "Connecting WiFi...");
+          u8g2.sendBuffer();
+          saveWifiCreds(ssid, "");
+          connectWifiSta(ssid, "", 9000);
+          startPhoneHub();
+          currentScreen = SCR_LAN_HUB;
+          drawLanHubScreen();
+        } else {
+          openWifiKeyboard(ssid);
+          currentScreen = SCR_WIFI_KB;
+          drawWifiKeyboard();
+        }
       } else if (right || (ok && wifiCount <= 0)) {
         runWifiScan();
         drawWifiScreen();
@@ -1383,6 +1417,138 @@ void loop() {
           wifiDetail = true;
           drawWifiScreen();
         }
+      }
+      break;
+
+    case SCR_WIFI_KB:
+      if (up || down) {
+        kbOnAction = !kbOnAction;
+        drawWifiKeyboard();
+      } else if (left) {
+        if (kbOnAction) {
+          kbActionIdx = (kbActionIdx + 3) % 4;
+        } else {
+          int len = (int)strlen(KB_SETS[kbSetIdx]);
+          kbCharIdx = (kbCharIdx + len - 1) % len;
+        }
+        drawWifiKeyboard();
+      } else if (right) {
+        if (kbOnAction) {
+          kbActionIdx = (kbActionIdx + 1) % 4;
+        } else {
+          int len = (int)strlen(KB_SETS[kbSetIdx]);
+          kbCharIdx = (kbCharIdx + 1) % len;
+        }
+        drawWifiKeyboard();
+      } else if (ok) {
+        if (!kbOnAction) {
+          size_t plen = strlen(kbPassword);
+          if (plen + 1 < sizeof(kbPassword)) {
+            kbPassword[plen] = KB_SETS[kbSetIdx][kbCharIdx];
+            kbPassword[plen + 1] = '\0';
+          }
+          drawWifiKeyboard();
+        } else if (kbActionIdx == 0) { // JOIN
+          u8g2.clearBuffer();
+          u8g2.setFont(u8g2_font_6x10_tf);
+          u8g2.drawStr(12, 32, "Connecting WiFi...");
+          u8g2.sendBuffer();
+          saveWifiCreds(String(kbTargetSsid), String(kbPassword));
+          bool okConn = connectWifiSta(String(kbTargetSsid), String(kbPassword), 9000);
+          if (okConn) {
+            registerLanRoutes();
+            lanServer.begin();
+            hubActive = true;
+          } else {
+            u8g2.clearBuffer();
+            u8g2.setFont(u8g2_font_6x10_tf);
+            u8g2.drawStr(18, 32, "Connect Failed!");
+            u8g2.sendBuffer();
+            delay(1200);
+          }
+          currentScreen = SCR_LAN_HUB;
+          drawLanHubScreen();
+        } else if (kbActionIdx == 1) { // DEL
+          size_t plen = strlen(kbPassword);
+          if (plen > 0) kbPassword[plen - 1] = '\0';
+          drawWifiKeyboard();
+        } else if (kbActionIdx == 2) { // aA#
+          kbSetIdx = (kbSetIdx + 1) % 3;
+          kbCharIdx = 0;
+          drawWifiKeyboard();
+        } else { // ESC
+          currentScreen = SCR_WIFI;
+          drawWifiScreen();
+        }
+      }
+      break;
+
+    case SCR_LAN_HUB:
+      if (left) {
+        currentScreen = SCR_MENU;
+        drawMenu();
+      } else if (up) {
+        lanHubMenuIdx = (lanHubMenuIdx + 3) % 4;
+        drawLanHubScreen();
+      } else if (down) {
+        lanHubMenuIdx = (lanHubMenuIdx + 1) % 4;
+        drawLanHubScreen();
+      } else if (ok || right) {
+        if (lanHubMenuIdx == 0) {
+          u8g2.clearBuffer();
+          u8g2.setFont(u8g2_font_6x10_tf);
+          u8g2.drawStr(10, 32, "Starting Hub...");
+          u8g2.sendBuffer();
+          startPhoneHub();
+          drawLanHubScreen();
+        } else if (lanHubMenuIdx == 1) {
+          startSetupAp();
+          drawLanHubScreen();
+        } else if (lanHubMenuIdx == 2) {
+          if (WiFi.status() != WL_CONNECTED) {
+            u8g2.clearBuffer();
+            u8g2.setFont(u8g2_font_6x10_tf);
+            u8g2.drawStr(8, 28, "Connect WiFi First");
+            u8g2.setFont(u8g2_font_5x8_tr);
+            u8g2.drawStr(8, 44, "WiFi Scan -> Join");
+            u8g2.sendBuffer();
+            delay(1300);
+            drawLanHubScreen();
+          } else {
+            startLanScan();
+            currentScreen = SCR_LAN_SCAN;
+            drawLanScanScreen();
+          }
+        } else {
+          if (hubActive) stopPhoneHub();
+          currentScreen = SCR_MENU;
+          drawMenu();
+        }
+      }
+      break;
+
+    case SCR_LAN_SCAN:
+      if (left) {
+        lanScanning = false;
+        currentScreen = SCR_LAN_HUB;
+        drawLanHubScreen();
+      } else if (!lanScanning && ok) {
+        startLanScan();
+        drawLanScanScreen();
+      } else if (lanScanning) {
+        stepLanScan();
+        if (millis() - lastDrawMs >= 160 || !lanScanning) {
+          lastDrawMs = millis();
+          drawLanScanScreen();
+        }
+      }
+      break;
+
+    case SCR_LIVE:
+      if (left || ok) {
+        setVaultLed(0, 0, 0);
+        currentScreen = SCR_MENU;
+        drawMenu();
       }
       break;
 

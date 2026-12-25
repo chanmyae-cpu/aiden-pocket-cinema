@@ -7,6 +7,7 @@ from typing import List, Tuple
 
 MAGIC = b"AIDV"
 VERSION = 1
+VERSION_V2 = 2
 WIDTH = 128
 HEIGHT = 64
 FRAME_BYTES = (WIDTH * HEIGHT) // 8  # 1024
@@ -158,8 +159,60 @@ def encode_aidv(
     return bytes(out)
 
 
+def encode_aidv_v2(
+    planes_a: List[bytes],
+    planes_b: List[bytes],
+    rgbs: List[Tuple[int, int, int]],
+    fps: int = 15,
+    title: str = "UNTITLED",
+    keyframe_interval: int = 15,
+) -> bytes:
+    """Encode 2-plane temporal 3-shade grayscale frames into an .aidv v2 blob."""
+    if not (len(planes_a) == len(planes_b) == len(rgbs)):
+        raise ValueError("planes_a, planes_b, and rgbs length mismatch")
+    if not (1 <= fps <= 60):
+        raise ValueError("fps must be in 1..60")
+    if keyframe_interval < 1:
+        keyframe_interval = 1
+
+    title_bytes = title.encode("ascii", errors="replace")[:15].ljust(16, b"\x00")
+    header = struct.pack(
+        HEADER_FMT,
+        MAGIC,
+        VERSION_V2,
+        fps,
+        WIDTH,
+        HEIGHT,
+        len(planes_a),
+        keyframe_interval,
+        title_bytes,
+    )
+
+    out = bytearray(header)
+    prev_a = bytes(FRAME_BYTES)
+    prev_b = bytes(FRAME_BYTES)
+
+    for idx, (pa, pb, rgb) in enumerate(zip(planes_a, planes_b, rgbs)):
+        if len(pa) != FRAME_BYTES or len(pb) != FRAME_BYTES:
+            raise ValueError(f"Frame {idx} plane size mismatch")
+        is_key = (idx % keyframe_interval == 0)
+        r, g, b = (int(rgb[0]) & 0xFF, int(rgb[1]) & 0xFF, int(rgb[2]) & 0xFF)
+
+        for plane, prev in ((pa, prev_a), (pb, prev_b)):
+            diff = plane if is_key else bytes(x ^ y for x, y in zip(plane, prev))
+            is_raw, payload = encode_rle(diff)
+            flags = (FLAG_KEYFRAME if is_key else 0) | (FLAG_RAW if is_raw else 0)
+            out.extend(struct.pack(PACKET_HDR_FMT, flags, r, g, b, len(payload)))
+            out.extend(payload)
+
+        prev_a = pa
+        prev_b = pb
+
+    return bytes(out)
+
+
 def decode_aidv(blob: bytes) -> dict:
-    """Decode an .aidv v1 blob and return metadata, frames, rgbs, flags, and keyframe offsets."""
+    """Decode an .aidv v1 or v2 blob and return metadata, frames/planes, rgbs, flags, and keyframe offsets."""
     if len(blob) < HEADER_SIZE:
         raise ValueError("File smaller than header")
     magic, ver, fps, w, h, frame_count, kf_interval, title_raw = struct.unpack(
@@ -167,43 +220,54 @@ def decode_aidv(blob: bytes) -> dict:
     )
     if magic != MAGIC:
         raise ValueError(f"Bad magic: {magic!r}")
-    if ver != VERSION or w != WIDTH or h != HEIGHT:
+    if ver not in (VERSION, VERSION_V2) or w != WIDTH or h != HEIGHT:
         raise ValueError(f"Unsupported format v={ver} {w}x{h}")
 
     title = title_raw.split(b"\x00", 1)[0].decode("ascii", errors="replace")
     pos = HEADER_SIZE
     frames: List[bytes] = []
+    planes_b: List[bytes] = []
     rgbs: List[Tuple[int, int, int]] = []
     flags_list: List[int] = []
     payload_lens: List[int] = []
     keyframe_offsets: List[Tuple[int, int]] = []  # (frame_idx, byte_offset)
 
-    cur = bytearray(FRAME_BYTES)
+    cur_a = bytearray(FRAME_BYTES)
+    cur_b = bytearray(FRAME_BYTES)
+    planes_per_frame = 2 if ver == VERSION_V2 else 1
+
     for idx in range(frame_count):
-        if pos + PACKET_HDR_SIZE > len(blob):
-            raise ValueError(f"Truncated packet header at frame {idx}")
-        pkt_offset = pos
-        flags, r, g, b, plen = struct.unpack(PACKET_HDR_FMT, blob[pos : pos + PACKET_HDR_SIZE])
-        pos += PACKET_HDR_SIZE
-        if pos + plen > len(blob):
-            raise ValueError(f"Truncated packet payload at frame {idx}")
-        payload = blob[pos : pos + plen]
-        pos += plen
+        frame_start_offset = pos
+        for p in range(planes_per_frame):
+            if pos + PACKET_HDR_SIZE > len(blob):
+                raise ValueError(f"Truncated packet header at frame {idx} plane {p}")
+            flags, r, g, b, plen = struct.unpack(PACKET_HDR_FMT, blob[pos : pos + PACKET_HDR_SIZE])
+            pos += PACKET_HDR_SIZE
+            if pos + plen > len(blob):
+                raise ValueError(f"Truncated packet payload at frame {idx} plane {p}")
+            payload = blob[pos : pos + plen]
+            pos += plen
 
-        diff = decode_rle(payload, bool(flags & FLAG_RAW))
-        if flags & FLAG_KEYFRAME:
-            cur = bytearray(diff)
-            keyframe_offsets.append((idx, pkt_offset))
-        else:
-            for i in range(FRAME_BYTES):
-                cur[i] ^= diff[i]
+            diff = decode_rle(payload, bool(flags & FLAG_RAW))
+            target = cur_a if p == 0 else cur_b
+            if flags & FLAG_KEYFRAME:
+                target[:] = diff
+                if p == 0:
+                    keyframe_offsets.append((idx, frame_start_offset))
+            else:
+                for i in range(FRAME_BYTES):
+                    target[i] ^= diff[i]
 
-        frames.append(bytes(cur))
-        rgbs.append((r, g, b))
-        flags_list.append(flags)
-        payload_lens.append(plen)
+            if p == 0:
+                rgbs.append((r, g, b))
+                flags_list.append(flags)
+                payload_lens.append(plen)
 
-    return {
+        frames.append(bytes(cur_a))
+        if ver == VERSION_V2:
+            planes_b.append(bytes(cur_b))
+
+    result = {
         "version": ver,
         "fps": fps,
         "width": w,
@@ -217,25 +281,34 @@ def decode_aidv(blob: bytes) -> dict:
         "payload_lens": payload_lens,
         "keyframe_offsets": keyframe_offsets,
     }
+    if ver == VERSION_V2:
+        result["planes_a"] = frames
+        result["planes_b"] = planes_b
+    return result
 
 
 def decode_from_keyframe(blob: bytes, start_frame_idx: int, byte_offset: int, count: int) -> List[bytes]:
-    """Verify random-access seeking directly from a recorded keyframe byte offset."""
+    """Verify random-access seeking directly from a recorded keyframe byte offset (v1 or v2 plane A)."""
+    _, ver, *_ = struct.unpack(HEADER_FMT, blob[:HEADER_SIZE])
+    planes_per_frame = 2 if ver == VERSION_V2 else 1
     pos = byte_offset
-    cur = bytearray(FRAME_BYTES)
+    cur_a = bytearray(FRAME_BYTES)
+    cur_b = bytearray(FRAME_BYTES)
     out: List[bytes] = []
     for k in range(count):
-        flags, _r, _g, _b, plen = struct.unpack(PACKET_HDR_FMT, blob[pos : pos + PACKET_HDR_SIZE])
-        pos += PACKET_HDR_SIZE
-        payload = blob[pos : pos + plen]
-        pos += plen
-        diff = decode_rle(payload, bool(flags & FLAG_RAW))
-        if k == 0:
-            assert flags & FLAG_KEYFRAME, f"Frame {start_frame_idx} is not a keyframe"
-        if flags & FLAG_KEYFRAME:
-            cur = bytearray(diff)
-        else:
-            for i in range(FRAME_BYTES):
-                cur[i] ^= diff[i]
-        out.append(bytes(cur))
+        for p in range(planes_per_frame):
+            flags, _r, _g, _b, plen = struct.unpack(PACKET_HDR_FMT, blob[pos : pos + PACKET_HDR_SIZE])
+            pos += PACKET_HDR_SIZE
+            payload = blob[pos : pos + plen]
+            pos += plen
+            diff = decode_rle(payload, bool(flags & FLAG_RAW))
+            if k == 0 and p == 0:
+                assert flags & FLAG_KEYFRAME, f"Frame {start_frame_idx} is not a keyframe"
+            target = cur_a if p == 0 else cur_b
+            if flags & FLAG_KEYFRAME:
+                target[:] = diff
+            else:
+                for i in range(FRAME_BYTES):
+                    target[i] ^= diff[i]
+        out.append(bytes(cur_a))
     return out
