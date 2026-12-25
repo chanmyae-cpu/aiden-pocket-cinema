@@ -83,6 +83,13 @@ def flash(port: Optional[str] = None, baud: int = 921600) -> tuple[bool, str, st
                 f"Close any browser tab or Arduino Serial Monitor using {target_port} and try again.\n{combined}"
             )
             return False, target_port, msg
+        elif "No serial data received" in combined or "Failed to connect to ESP32" in combined:
+            msg = (
+                f"ESP32 did not respond on {target_port} (No serial data received). "
+                "Make sure your nRFBox power switch is turned ON, or hold the BOOT button on the ESP32 for 2 seconds while clicking Flash Firmware."
+                f"\n{combined}"
+            )
+            return False, target_port, msg
         return False, target_port, combined
     return True, target_port, combined
 

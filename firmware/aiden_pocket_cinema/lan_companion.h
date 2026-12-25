@@ -15,110 +15,152 @@ extern U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2;
 
 // ============================================================
 // Embedded Mobile-Friendly Phone Companion Web App (zero CDNs)
+// Glassmorphic dark UI + In-Phone .aidv v3/v2 Video Shrinker
 // ============================================================
 static const char PHONE_COMPANION_HTML[] PROGMEM = R"rawhtml(<!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>AIDEN Phone Hub</title>
 <style>
-body{margin:0;background:#090b10;color:#e6ebf5;font-family:system-ui,sans-serif;padding:12px;max-width:560px;margin:auto}
-h1{font-size:17px;margin:4px 0 10px;letter-spacing:.08em;color:#f43f5e}
-.tabs{display:flex;gap:6px;margin-bottom:12px}
-.tabs button{flex:1;padding:9px;border:1px solid #263042;border-radius:8px;background:#121722;color:#cbd5e1;font-weight:600}
-.tabs button.on{background:#e11d48;color:#fff;border-color:#be123c}
-.card{background:#111520;border:1px solid #232c3d;border-radius:12px;padding:12px;margin-bottom:12px}
-.item{display:flex;justify-content:space-between;align-items:center;padding:8px;border:1px solid #232c3d;border-radius:8px;margin-top:8px;background:#0b0e15;gap:8px}
-.item small{display:block;color:#8892a8;font-size:11px}
-button,a.btn{padding:6px 10px;border:1px solid #303a4f;border-radius:7px;background:#1a2232;color:#fff;text-decoration:none;font-size:12px;font-weight:600}
-button.cyan{background:#0e7490;border-color:#155e75}
-button.red{background:#4c1118;border-color:#9f1239}
-input,select{width:100%;box-sizing:border-box;padding:8px;border-radius:7px;border:1px solid #2e384e;background:#0b0e15;color:#fff;margin-top:6px}
-.bar{height:8px;background:#0b0e15;border-radius:9px;overflow:hidden;margin:6px 0}
-.bar div{height:100%;background:linear-gradient(90deg,#06b6d4,#e11d48);width:0%}
-.pane{display:none}.pane.on{display:block}
+:root{--bg:#06080d;--card:rgba(17,22,34,.82);--line:rgba(148,163,184,.16);--txt:#edf2fb;--mut:#8b97b0;--acc:#f43f5e;--cy:#22d3ee;--ok:#34d399}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(circle at 20% -5%,rgba(244,63,94,.2),transparent 42%),radial-gradient(circle at 85% 0%,rgba(34,211,238,.16),transparent 40%),var(--bg);color:var(--txt);font-family:system-ui,-apple-system,sans-serif;padding:12px 12px 34px;max-width:580px;margin-inline:auto;min-height:100vh}
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;padding:6px 4px}
+.brand{display:flex;align-items:center;gap:9px}.dot{width:9px;height:9px;border-radius:50%;background:var(--acc);box-shadow:0 0 12px var(--acc)}
+h1{font-size:15px;margin:0;letter-spacing:.14em;text-transform:uppercase}.sub{font-size:10px;color:var(--mut);letter-spacing:.06em}
+.pill{font-size:10px;padding:4px 9px;border-radius:99px;border:1px solid var(--line);background:rgba(12,16,26,.8);color:var(--cy)}
+.tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:12px;background:rgba(11,15,24,.7);padding:5px;border-radius:12px;border:1px solid var(--line)}
+.tabs button{padding:8px 4px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--mut);font-weight:700;font-size:11.5px;transition:.15s}
+.tabs button.on{background:linear-gradient(135deg,rgba(244,63,94,.9),rgba(190,18,60,.95));color:#fff;box-shadow:0 4px 14px rgba(244,63,94,.32)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:13px;margin-bottom:12px;backdrop-filter:blur(14px);box-shadow:0 16px 38px rgba(0,0,0,.38)}
+.row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.item{display:flex;justify-content:space-between;align-items:center;padding:10px;border:1px solid var(--line);border-radius:11px;margin-top:8px;background:rgba(8,11,18,.72);gap:8px}
+.item small{display:block;color:var(--mut);font-size:10.5px;margin-top:2px;font-family:ui-monospace,monospace}
+.tag{display:inline-block;padding:1px 5px;border-radius:5px;font-size:9.5px;font-weight:700;margin-left:4px;background:rgba(34,211,238,.14);color:var(--cy);border:1px solid rgba(34,211,238,.3)}
+.tag.v3{background:rgba(244,63,94,.16);color:#fda4af;border-color:rgba(244,63,94,.35)}
+button,a.btn{padding:7px 11px;border:1px solid var(--line);border-radius:9px;background:rgba(26,34,52,.9);color:#fff;text-decoration:none;font-size:11.5px;font-weight:650;cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.cy{background:linear-gradient(135deg,#0891b2,#0e7490);border-color:rgba(34,211,238,.35)}
+button.acc{background:linear-gradient(135deg,#f43f5e,#be123c);border-color:rgba(251,113,133,.4)}
+button.red{background:rgba(127,29,29,.45);border-color:rgba(244,63,94,.4);color:#fecdd3}
+input,select{width:100%;box-sizing:border-box;padding:9px 10px;border-radius:9px;border:1px solid var(--line);background:rgba(8,11,18,.88);color:#fff;margin-top:6px;font-size:13px}
+input[type=range]{padding:0;background:transparent;border:none;accent-color:var(--acc)}
+.bar{height:8px;background:rgba(6,8,13,.9);border-radius:99px;overflow:hidden;margin:8px 0;border:1px solid var(--line)}
+.bar div{height:100%;background:linear-gradient(90deg,var(--cy),var(--acc));width:0%;transition:width .2s}
+.pane{display:none}.pane.on{display:block;animation:fade .18s ease}
+@keyframes fade{from{opacity:.3;transform:translateY(4px)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){.pane.on{animation:none}}
+.oled{background:#020305;border:2px solid #243045;border-radius:12px;padding:8px;margin:10px 0;box-shadow:0 0 28px rgba(34,211,238,.16)}
+canvas#pv{width:100%;aspect-ratio:2/1;image-rendering:pixelated;display:block;border-radius:6px;background:#000}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+label.lbl{font-size:10.5px;color:var(--mut);display:flex;justify-content:space-between;margin-top:4px}
+label.lbl b{color:var(--txt);font-family:ui-monospace,monospace}
+.ports{display:flex;flex-wrap:wrap;gap:5px;margin-top:5px}
+.ports a{font-size:10.5px;padding:2px 7px;border-radius:6px;background:rgba(34,211,238,.12);border:1px solid rgba(34,211,238,.3);color:var(--cy);text-decoration:none}
 </style>
 </head>
 <body>
-<h1>AIDEN PHONE HUB</h1>
+<header>
+  <div class="brand"><div class="dot"></div><div><h1>AIDEN Phone Hub</h1><div class="sub">Pocket Cinema • .aidv v3 HD</div></div></div>
+  <span class="pill" id="liveBadge">IDLE</span>
+</header>
 <div class="tabs">
   <button id="t1" class="on" onclick="tab(1)">Vault</button>
-  <button id="t2" onclick="tab(2)">Audio Sync</button>
-  <button id="t3" onclick="tab(3)">Wi-Fi &amp; LAN</button>
+  <button id="t2" onclick="tab(2)">Shrink</button>
+  <button id="t3" onclick="tab(3)">Audio</button>
+  <button id="t4" onclick="tab(4)">Wi-Fi</button>
 </div>
 
 <div id="p1" class="pane on">
   <div class="card">
-    <div style="display:flex;justify-content:space-between;font-size:12px"><span id="stxt">Loading vault...</span><button onclick="loadVault()">Refresh</button></div>
+    <div class="row" style="font-size:12px"><span id="stxt">Loading vault...</span><button onclick="loadVault()">Refresh</button></div>
     <div class="bar"><div id="sbar"></div></div>
     <div id="clist"></div>
   </div>
   <div class="card">
-    <strong style="font-size:13px">Upload .aidv Clip</strong>
+    <strong style="font-size:13px">Upload Ready .aidv File</strong>
     <input type="file" id="upFile" accept=".aidv">
-    <div style="margin-top:8px"><button class="cyan" onclick="uploadClip()">Upload to ESP32</button> <span id="upMsg" style="font-size:12px;color:#94a3b8"></span></div>
+    <div class="row" style="margin-top:10px"><button class="cy" onclick="uploadClip()">Upload to ESP32</button><span id="upMsg" style="font-size:11.5px;color:var(--mut)"></span></div>
   </div>
 </div>
 
 <div id="p2" class="pane">
   <div class="card">
-    <strong style="font-size:13px">Sync Phone Sound to OLED Video</strong>
-    <p style="font-size:12px;color:#94a3b8;margin:6px 0">Pick the original video/audio file on your phone so your phone speakers/earbuds stay locked to the ESP32 OLED playback.</p>
-    <input type="file" id="audFile" accept="audio/*,video/*">
-    <audio id="aud" controls style="width:100%;margin-top:8px"></audio>
-    <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
-      <button class="cyan" id="syncBtn" onclick="toggleSync()">Start Sync</button>
-      <button onclick="ctrl('toggle')">Play/Pause</button>
-      <button onclick="ctrl('seek',((lastSec||0)+5))">+5s</button>
-      <button onclick="ctrl('stop')">Stop</button>
+    <strong style="font-size:13px">Shrink Phone Video &rarr; OLED HD</strong>
+    <p style="font-size:11.5px;color:var(--mut);margin:4px 0 8px">Processes entirely on your phone with tile contrast + Sierra-Lite dithering, then sends over Wi-Fi.</p>
+    <input type="file" id="mvFile" accept="video/*">
+    <video id="mv" muted playsinline style="display:none"></video>
+    <div class="oled"><canvas id="pv" width="128" height="64"></canvas></div>
+    <div class="g2">
+      <div><label class="lbl">Title</label><input id="mvTitle" maxlength="15" value="PHONE_HD"></div>
+      <div><label class="lbl">Mode</label><select id="mvMode"><option value="3" selected>HD 4-Shade (v3)</option><option value="2">Smooth 3-Shade (v2)</option><option value="1">Crisp 1-Bit (v1)</option></select></div>
+      <div><label class="lbl">Start <b id="lSt">0.0s</b></label><input type="range" id="mvSt" min="0" max="10" step="0.2" value="0"></div>
+      <div><label class="lbl">Length <b id="lLn">6.0s</b></label><input type="range" id="mvLn" min="1" max="20" step="0.5" value="6"></div>
+      <div><label class="lbl">Detail <b id="lDt">1.4</b></label><input type="range" id="mvDt" min="0" max="2.5" step="0.1" value="1.4"></div>
+      <div><label class="lbl">FPS</label><select id="mvFps"><option value="12">12 FPS</option><option value="15" selected>15 FPS</option><option value="20">20 FPS</option></select></div>
     </div>
-    <div id="syncTxt" style="font-size:12px;color:#94a3b8;margin-top:6px">ESP32: idle</div>
+    <div class="bar" style="margin-top:10px"><div id="mvBar"></div></div>
+    <div class="row" style="margin-top:8px"><button class="acc" id="mvBtn" onclick="shrinkAndSend()" disabled>Shrink &amp; Send</button><span id="mvMsg" style="font-size:11px;color:var(--mut)">Pick a video first</span></div>
   </div>
 </div>
 
 <div id="p3" class="pane">
   <div class="card">
+    <strong style="font-size:13px">Sync Phone Sound to OLED</strong>
+    <p style="font-size:11.5px;color:var(--mut);margin:5px 0 8px">Pick the matching video/audio file so your phone speakers or earbuds stay locked to the ESP32 OLED.</p>
+    <input type="file" id="audFile" accept="audio/*,video/*">
+    <audio id="aud" controls style="width:100%;margin-top:10px"></audio>
+    <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap">
+      <button class="cy" id="syncBtn" onclick="toggleSync()">Start Sync</button>
+      <button onclick="ctrl('toggle')">Play/Pause</button>
+      <button onclick="ctrl('seek',Math.max(0,(lastSec||0)-5))">-5s</button>
+      <button onclick="ctrl('seek',(lastSec||0)+5)">+5s</button>
+      <button class="red" onclick="ctrl('stop')">Stop</button>
+    </div>
+    <div id="syncTxt" style="font-size:11.5px;color:var(--mut);margin-top:8px;font-family:ui-monospace,monospace">ESP32: idle</div>
+  </div>
+</div>
+
+<div id="p4" class="pane">
+  <div class="card">
     <strong style="font-size:13px">Connect ESP32 to Wi-Fi</strong>
-    <div style="display:flex;gap:6px;margin-top:6px"><button onclick="scanWifi()">Scan Networks</button><span id="wifiMsg" style="font-size:12px;color:#94a3b8;align-self:center"></span></div>
+    <div class="row" style="margin-top:8px"><button onclick="scanWifi()">Scan Networks</button><span id="wifiMsg" style="font-size:11.5px;color:var(--mut)"></span></div>
     <select id="ssidSel" onchange="document.getElementById('ssidIn').value=this.value"><option value="">-- pick scanned Wi-Fi --</option></select>
     <input id="ssidIn" placeholder="Wi-Fi SSID">
     <input id="passIn" type="password" placeholder="Password (leave blank if open)">
-    <div style="margin-top:8px"><button class="cyan" onclick="joinWifi()">Save &amp; Connect</button></div>
+    <div style="margin-top:9px"><button class="cy" onclick="joinWifi()">Save &amp; Connect</button></div>
   </div>
   <div class="card">
-    <div style="display:flex;justify-content:space-between;align-items:center">
-      <strong style="font-size:13px">Discovered LAN Devices &amp; Ports</strong>
-      <button onclick="loadLan()">Refresh</button>
-    </div>
-    <div id="lanList" style="font-size:12px;color:#94a3b8;margin-top:8px">Run "LAN Hub -> Scan LAN" on the ESP32 OLED first.</div>
+    <div class="row"><strong style="font-size:13px">Discovered LAN Devices</strong><button onclick="loadLan()">Refresh</button></div>
+    <div id="lanList" style="font-size:12px;color:var(--mut);margin-top:8px">Run "LAN Hub &rarr; Scan LAN" on the ESP32 OLED first.</div>
   </div>
 </div>
 
 <script>
-let syncTimer=null,lastSec=0;
-function tab(n){
-  for(let i=1;i<=3;i++){
-    document.getElementById('t'+i).className=(i===n?'on':'');
-    document.getElementById('p'+i).className=(i===n?'pane on':'pane');
-  }
-  if(n===1)loadVault();if(n===3)loadLan();
-}
+const W=128,H=64,FB=1024,KF=15;
+let syncTimer=null,lastSec=0,mvUrl=null;
+const wc=document.createElement('canvas');wc.width=W;wc.height=H;const wx=wc.getContext('2d',{willReadFrequently:true});
+const pvc=document.getElementById('pv'),pvx=pvc.getContext('2d'),pvi=pvx.createImageData(W,H);
+function tab(n){for(let i=1;i<=4;i++){document.getElementById('t'+i).className=(i===n?'on':'');document.getElementById('p'+i).className=(i===n?'pane on':'pane');}if(n===1)loadVault();if(n===4)loadLan();}
 async function loadVault(){
-  const d=await (await fetch('/api/vault')).json();
-  if(!d.ok)return;
-  const pct=d.total?Math.min(100,d.used*100/d.total):0;
-  document.getElementById('stxt').textContent=(d.used/1024).toFixed(0)+' / '+(d.total/1024).toFixed(0)+' KB ('+d.files.length+' clips)';
-  document.getElementById('sbar').style.width=pct+'%';
-  const box=document.getElementById('clist');box.innerHTML='';
-  d.files.forEach(f=>{
-    const dur=f.fps?(f.frames/f.fps).toFixed(1):'?';
-    const el=document.createElement('div');el.className='item';
-    el.innerHTML='<div><strong>'+(f.title||f.name)+'</strong><small>'+f.name+' · '+(f.size/1024).toFixed(1)+'KB · '+dur+'s · v'+(f.ver||1)+'</small></div>'+
-      '<div style="display:flex;gap:4px"><button class="cyan" onclick="playClip(\''+f.name+'\')">Play</button>'+
-      '<a class="btn" href="/api/download?name='+encodeURIComponent(f.name)+'" download>Save</a>'+
-      '<button class="red" onclick="delClip(\''+f.name+'\')">X</button></div>';
-    box.appendChild(el);
-  });
+  try{
+    const d=await (await fetch('/api/vault')).json();if(!d.ok)return;
+    const pct=d.total?Math.min(100,d.used*100/d.total):0;
+    document.getElementById('stxt').textContent=(d.used/1024).toFixed(0)+' / '+(d.total/1024).toFixed(0)+' KB • '+d.files.length+' clip(s)';
+    document.getElementById('sbar').style.width=pct+'%';
+    const box=document.getElementById('clist');box.innerHTML='';
+    d.files.forEach(f=>{
+      const dur=f.fps?(f.frames/f.fps).toFixed(1):'?';const v=f.ver||1;
+      const tg=v===3?'<span class="tag v3">HD-4G</span>':(v===2?'<span class="tag">3G</span>':'<span class="tag">1B</span>');
+      const el=document.createElement('div');el.className='item';
+      el.innerHTML='<div><strong>'+(f.title||f.name)+'</strong>'+tg+'<small>'+f.name+' • '+(f.size/1024).toFixed(1)+'KB • '+dur+'s</small></div>'+
+        '<div style="display:flex;gap:4px"><button class="cy" onclick="playClip(\''+f.name+'\')">Play</button>'+
+        '<a class="btn" href="/api/download?name='+encodeURIComponent(f.name)+'" download>Save</a>'+
+        '<button class="red" onclick="delClip(\''+f.name+'\')">X</button></div>';
+      box.appendChild(el);
+    });
+  }catch(e){}
 }
 async function playClip(n){await fetch('/api/play?name='+encodeURIComponent(n),{method:'POST'});}
 async function delClip(n){if(!confirm('Delete '+n+'?'))return;await fetch('/api/delete?name='+encodeURIComponent(n),{method:'POST'});loadVault();}
@@ -129,14 +171,117 @@ async function uploadClip(){
   const r=await fetch('/api/upload?name='+encodeURIComponent(f.name),{method:'POST',body:fd});
   msg.textContent=r.ok?'Done!':'Failed';loadVault();
 }
-document.getElementById('audFile').onchange=e=>{
-  const f=e.target.files[0];if(!f)return;
-  document.getElementById('aud').src=URL.createObjectURL(f);
-};
-async function ctrl(a,sec){
-  const u='/api/ctrl?action='+encodeURIComponent(a)+(sec!==undefined?'&sec='+sec.toFixed(2):'');
-  await fetch(u,{method:'POST'});
+function encRle(diff){
+  const out=[];let i=0;
+  while(i<FB){
+    const b=diff[i];
+    if(b===0){let r=1;while(i+r<FB&&diff[i+r]===0&&r<128)r++;out.push(r-1);i+=r;continue;}
+    let r=1;while(i+r<FB&&diff[i+r]===b&&r<65)r++;
+    if(r>=2){out.push(0x80+(r-2),b);i+=r;continue;}
+    const st=i++;while(i<FB&&(i-st)<64){if(diff[i]===0||(i+1<FB&&diff[i+1]===diff[i]))break;i++;}
+    out.push(0xC0+(i-st-1));for(let k=st;k<i;k++)out.push(diff[k]);
+  }
+  return out.length>=FB?{raw:1,p:diff}:{raw:0,p:new Uint8Array(out)};
 }
+function claheFast(lum,str){
+  if(str<=0.05)return;
+  const tw=16,th=16,tx=8,ty=4,bins=32,lut=[];
+  for(let gy=0;gy<ty;gy++){for(let gx=0;gx<tx;gx++){
+    const h=new Float32Array(bins),x0=gx*tw,y0=gy*th;
+    for(let y=y0;y<y0+th;y++)for(let x=x0;x<x0+tw;x++)h[Math.min(bins-1,lum[y*W+x]>>3)]++;
+    const cap=1+(tw*th/bins)*(1+str*1.9);let ex=0;
+    for(let i=0;i<bins;i++)if(h[i]>cap){ex+=h[i]-cap;h[i]=cap;}
+    const ad=ex/bins,c=new Float32Array(bins);let s=0;
+    for(let i=0;i<bins;i++){s+=h[i]+ad;c[i]=s*255/(tw*th);}lut.push(c);
+  }}
+  const cp=lum.slice(),amt=Math.min(1,str/2.2);
+  for(let y=0;y<H;y++){const fy=(y+0.5)/th-0.5,y1=Math.max(0,Math.min(ty-1,Math.floor(fy))),y2=Math.min(ty-1,y1+1),wy=Math.max(0,Math.min(1,fy-y1));
+    for(let x=0;x<W;x++){const fx=(x+0.5)/tw-0.5,x1=Math.max(0,Math.min(tx-1,Math.floor(fx))),x2=Math.min(tx-1,x1+1),wx=Math.max(0,Math.min(1,fx-x1));
+      const b=Math.min(bins-1,cp[y*W+x]>>3);
+      const v=(lut[y1*tx+x1][b]*(1-wx)+lut[y1*tx+x2][b]*wx)*(1-wy)+(lut[y2*tx+x1][b]*(1-wx)+lut[y2*tx+x2][b]*wx)*wy;
+      lum[y*W+x]=cp[y*W+x]*(1-amt)+v*amt;}}
+}
+function procFrame(ver,det){
+  const mv=document.getElementById('mv');
+  const vw=mv.videoWidth||W,vh=mv.videoHeight||H,ta=W/H,sa=vw/vh;
+  let sx=0,sy=0,sw=vw,sh=vh;
+  if(sa>ta){sw=vh*ta;sx=(vw-sw)/2;}else{sh=vw/ta;sy=(vh-sh)/2;}
+  wx.drawImage(mv,sx,sy,sw,sh,0,0,W,H);
+  const d=wx.getImageData(0,0,W,H).data,n=W*H,lum=new Float32Array(n);
+  let sr=0,sg=0,sb=0;
+  for(let i=0;i<n;i++){sr+=d[i*4];sg+=d[i*4+1];sb+=d[i*4+2];lum[i]=0.299*d[i*4]+0.587*d[i*4+1]+0.114*d[i*4+2];}
+  claheFast(lum,det);
+  const err=new Float32Array(lum),pA=new Uint8Array(FB),pB=new Uint8Array(FB),pC=new Uint8Array(FB);
+  const shd=new Uint8Array(n);
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+    const i=y*W+x,o=Math.max(0,Math.min(255,err[i]));
+    let s=0,nv=0;
+    if(ver===3){s=o<43?0:(o<128?1:(o<213?2:3));nv=s*85;}
+    else if(ver===2){s=o<64?0:(o<192?1:2);nv=s*127.5;}
+    else{s=o>=128?3:0;nv=s?255:0;}
+    const e=(o-nv)*0.78/4;
+    if(x+1<W)err[i+1]+=e*2;if(y+1<H){err[i+W]+=e;if(x>0)err[i+W-1]+=e;}
+    shd[i]=ver===2?s*1.5:s;
+    const idx=(y>>3)*W+x,bit=1<<(y&7);
+    if(ver===3){const ph=(x+y*2)%3;if(s===3){pA[idx]|=bit;pB[idx]|=bit;pC[idx]|=bit;}else if(s===2){if(ph!==0)pA[idx]|=bit;if(ph!==1)pB[idx]|=bit;if(ph!==2)pC[idx]|=bit;}else if(s===1){if(ph===0)pA[idx]|=bit;else if(ph===1)pB[idx]|=bit;else pC[idx]|=bit;}}
+    else if(ver===2){if(s===2){pA[idx]|=bit;pB[idx]|=bit;}else if(s===1){if((x^y)&1)pB[idx]|=bit;else pA[idx]|=bit;}}
+    else if(s)pA[idx]|=bit;
+  }
+  const pd=pvi.data;
+  for(let i=0;i<n;i++){const lv=Math.round((shd[i]/3)*255);pd[i*4]=lv*0.9;pd[i*4+1]=lv;pd[i*4+2]=lv;pd[i*4+3]=255;}
+  pvx.putImageData(pvi,0,0);
+  return {planes:ver===3?[pA,pB,pC]:(ver===2?[pA,pB]:[pA]),rgb:[Math.min(255,sr/n*1.3|0),Math.min(255,sg/n*1.3|0),Math.min(255,sb/n*1.3|0)]};
+}
+const mv=document.getElementById('mv');
+document.getElementById('mvFile').onchange=e=>{
+  const f=e.target.files[0];if(!f)return;
+  if(mvUrl)URL.revokeObjectURL(mvUrl);mvUrl=URL.createObjectURL(f);mv.src=mvUrl;mv.load();
+  const base=f.name.replace(/\.[^.]+$/,'').replace(/[^a-zA-Z0-9_-]+/g,'').slice(0,15).toUpperCase();
+  if(base)document.getElementById('mvTitle').value=base;
+};
+mv.onloadedmetadata=()=>{
+  const d=mv.duration||6;document.getElementById('mvSt').max=Math.max(0,d-0.5);
+  document.getElementById('mvLn').value=Math.min(8,d);document.getElementById('lLn').textContent=Number(document.getElementById('mvLn').value).toFixed(1)+'s';
+  document.getElementById('mvBtn').disabled=false;document.getElementById('mvMsg').textContent='Ready ('+d.toFixed(1)+'s)';
+  mv.currentTime=0;setTimeout(()=>procFrame(Number(document.getElementById('mvMode').value),Number(document.getElementById('mvDt').value)),60);
+};
+['mvSt','mvLn','mvDt','mvMode'].forEach(id=>document.getElementById(id).oninput=()=>{
+  document.getElementById('lSt').textContent=Number(document.getElementById('mvSt').value).toFixed(1)+'s';
+  document.getElementById('lLn').textContent=Number(document.getElementById('mvLn').value).toFixed(1)+'s';
+  document.getElementById('lDt').textContent=Number(document.getElementById('mvDt').value).toFixed(1);
+  if(mv.src)procFrame(Number(document.getElementById('mvMode').value),Number(document.getElementById('mvDt').value));
+});
+function seekMv(t){return new Promise(res=>{if(Math.abs(mv.currentTime-t)<.01)return res();const fn=()=>{mv.removeEventListener('seeked',fn);res();};setTimeout(fn,900);mv.addEventListener('seeked',fn);mv.currentTime=t;});}
+async function shrinkAndSend(){
+  const ver=Number(document.getElementById('mvMode').value),fps=Number(document.getElementById('mvFps').value);
+  const st=Number(document.getElementById('mvSt').value),ln=Number(document.getElementById('mvLn').value);
+  const det=Number(document.getElementById('mvDt').value),ttl=(document.getElementById('mvTitle').value||'PHONE_HD').slice(0,15);
+  const frames=Math.max(1,Math.round(ln*fps)),pkts=[],prev=[new Uint8Array(FB),new Uint8Array(FB),new Uint8Array(FB)],diff=new Uint8Array(FB);
+  let tot=32;document.getElementById('mvBtn').disabled=true;
+  for(let f=0;f<frames;f++){
+    await seekMv(Math.min(Math.max(0,(mv.duration||ln)-0.02),st+f/fps));
+    const {planes,rgb}=procFrame(ver,det),key=(f%KF===0);
+    for(let p=0;p<planes.length;p++){
+      if(key)diff.set(planes[p]);else for(let i=0;i<FB;i++)diff[i]=planes[p][i]^prev[p][i];
+      const {raw,p:pay}=encRle(diff),pkt=new Uint8Array(6+pay.length);
+      pkt[0]=(key?1:0)|(raw?2:0);pkt[1]=rgb[0];pkt[2]=rgb[1];pkt[3]=rgb[2];pkt[4]=pay.length&255;pkt[5]=pay.length>>8;pkt.set(pay,6);
+      pkts.push(pkt);tot+=pkt.length;prev[p].set(planes[p]);
+    }
+    if(f%2===0||f===frames-1){document.getElementById('mvBar').style.width=((f+1)*90/frames)+'%';document.getElementById('mvMsg').textContent=(f+1)+'/'+frames+' • '+(tot/1024).toFixed(0)+'KB';}
+  }
+  const blob=new Uint8Array(tot),dv=new DataView(blob.buffer);
+  blob.set([0x41,0x49,0x44,0x56,ver,fps],0);dv.setUint16(6,W,true);dv.setUint16(8,H,true);dv.setUint32(10,frames,true);dv.setUint16(14,KF,true);
+  blob.set(new TextEncoder().encode(ttl).slice(0,15),16);let off=32;for(const k of pkts){blob.set(k,off);off+=k.length;}
+  const fname=ttl.toLowerCase().replace(/[^a-z0-9_-]+/g,'_').slice(0,20)+'.aidv';
+  document.getElementById('mvMsg').textContent='Uploading '+(tot/1024).toFixed(0)+'KB...';
+  const fd=new FormData();fd.append('file',new Blob([blob]),fname);
+  const r=await fetch('/api/upload?name='+encodeURIComponent(fname),{method:'POST',body:fd});
+  document.getElementById('mvBar').style.width=r.ok?'100%':'0%';
+  document.getElementById('mvMsg').textContent=r.ok?('Sent '+fname+'! Tap Play in Vault.'):'Upload failed';
+  document.getElementById('mvBtn').disabled=false;loadVault();
+}
+document.getElementById('audFile').onchange=e=>{const f=e.target.files[0];if(!f)return;document.getElementById('aud').src=URL.createObjectURL(f);};
+async function ctrl(a,sec){await fetch('/api/ctrl?action='+encodeURIComponent(a)+(sec!==undefined?'&sec='+sec.toFixed(2):''),{method:'POST'});}
 function toggleSync(){
   const b=document.getElementById('syncBtn'),aud=document.getElementById('aud');
   if(syncTimer){clearInterval(syncTimer);syncTimer=null;b.textContent='Start Sync';aud.pause();return;}
@@ -144,13 +289,11 @@ function toggleSync(){
   syncTimer=setInterval(async()=>{
     try{
       const s=await (await fetch('/api/state')).json();lastSec=s.sec||0;
+      document.getElementById('liveBadge').textContent=s.playing?(s.paused?'PAUSED':'PLAYING'):'IDLE';
       document.getElementById('syncTxt').textContent='ESP32: '+(s.playing?(s.paused?'PAUSED ':'PLAY '):'IDLE ')+lastSec.toFixed(1)+'s ('+s.speed+'x)';
       if(!aud.src)return;
-      if(s.playing&&!s.paused){
-        if(Math.abs(aud.currentTime-lastSec)>0.45)aud.currentTime=lastSec;
-        aud.playbackRate=s.speed||1;
-        if(aud.paused)aud.play().catch(()=>{});
-      }else{if(!aud.paused)aud.pause();}
+      if(s.playing&&!s.paused){if(Math.abs(aud.currentTime-lastSec)>0.45)aud.currentTime=lastSec;aud.playbackRate=s.speed||1;if(aud.paused)aud.play().catch(()=>{});}
+      else if(!aud.paused)aud.pause();
     }catch(e){}
   },250);
 }
@@ -158,24 +301,19 @@ async function scanWifi(){
   document.getElementById('wifiMsg').textContent='Scanning...';
   const d=await (await fetch('/api/wifi/scan')).json();
   const sel=document.getElementById('ssidSel');sel.innerHTML='<option value="">-- pick scanned Wi-Fi --</option>';
-  (d.networks||[]).forEach(n=>{
-    const o=document.createElement('option');o.value=n.ssid;o.textContent=n.ssid+' ('+n.rssi+'dBm)';sel.appendChild(o);
-  });
+  (d.networks||[]).forEach(n=>{const o=document.createElement('option');o.value=n.ssid;o.textContent=n.ssid+' ('+n.rssi+'dBm)';sel.appendChild(o);});
   document.getElementById('wifiMsg').textContent=(d.networks||[]).length+' found';
 }
 async function joinWifi(){
-  const ssid=document.getElementById('ssidIn').value,pass=document.getElementById('passIn').value;
-  if(!ssid)return;
+  const ssid=document.getElementById('ssidIn').value,pass=document.getElementById('passIn').value;if(!ssid)return;
   document.getElementById('wifiMsg').textContent='Connecting...';
   const r=await fetch('/api/wifi/connect',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'ssid='+encodeURIComponent(ssid)+'&password='+encodeURIComponent(pass)});
-  const d=await r.json();
-  document.getElementById('wifiMsg').textContent=d.ok?('Connected: '+d.ip):('Failed: '+d.error);
+  const d=await r.json();document.getElementById('wifiMsg').textContent=d.ok?('Connected: '+d.ip):('Failed: '+d.error);
 }
 async function loadLan(){
-  const d=await (await fetch('/api/lan')).json();
-  const box=document.getElementById('lanList');
+  const d=await (await fetch('/api/lan')).json(),box=document.getElementById('lanList');
   if(!d.devices||!d.devices.length){box.textContent='No devices found yet (run LAN Scan on OLED).';return;}
-  box.innerHTML=d.devices.map(x=>'<div class="item"><div><strong>'+x.ip+'</strong><small>Ports: '+x.ports.join(', ')+'</small></div></div>').join('');
+  box.innerHTML=d.devices.map(x=>'<div class="item"><div><strong>'+x.ip+'</strong><div class="ports">'+x.ports.map(p=>(p===80||p===443||p===8080||p===8765)?'<a target="_blank" href="'+(p===443?'https':'http')+'://'+x.ip+':'+p+'/">:'+p+'</a>':'<span class="tag">:'+p+'</span>').join('')+'</div></div></div>').join('');
 }
 loadVault();
 </script>

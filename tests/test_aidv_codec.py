@@ -17,6 +17,7 @@ from aidv_codec import (
     decode_rle,
     encode_aidv,
     encode_aidv_v2,
+    encode_aidv_v3,
     encode_rle,
 )
 
@@ -152,6 +153,54 @@ def test_v2_temporal_grayscale_roundtrip_and_seek():
     print(f"PASS test_v2_temporal_grayscale_roundtrip_and_seek (encoded={len(blob)}B vs raw2={raw_v2}B, ratio={len(blob)/raw_v2:.2%})")
 
 
+def test_v3_four_shade_roundtrip_and_seek():
+    planes_a, planes_b, planes_c, rgbs = [], [], [], []
+    for f in range(36):
+        pa = bytearray(FRAME_BYTES)
+        pb = bytearray(FRAME_BYTES)
+        pc = bytearray(FRAME_BYTES)
+        shift = (f * 3) % 128
+        for x in range(128):
+            col = (x + shift) % 128
+            shade = min(3, col // 32)
+            for y in range(64):
+                idx = (y >> 3) * 128 + x
+                bit = 1 << (y & 7)
+                phase = (x + y * 2) % 3
+                if shade == 1:
+                    if phase == 0: pa[idx] |= bit
+                    elif phase == 1: pb[idx] |= bit
+                    else: pc[idx] |= bit
+                elif shade == 2:
+                    if phase != 0: pa[idx] |= bit
+                    if phase != 1: pb[idx] |= bit
+                    if phase != 2: pc[idx] |= bit
+                elif shade == 3:
+                    pa[idx] |= bit
+                    pb[idx] |= bit
+                    pc[idx] |= bit
+        planes_a.append(bytes(pa))
+        planes_b.append(bytes(pb))
+        planes_c.append(bytes(pc))
+        rgbs.append((f * 7 % 256, 120, 210))
+
+    blob = encode_aidv_v3(planes_a, planes_b, planes_c, rgbs, fps=15, title="HD_4G_DEMO", keyframe_interval=15)
+    dec = decode_aidv(blob)
+    assert dec["version"] == 3
+    assert dec["title"] == "HD_4G_DEMO"
+    assert dec["frame_count"] == 36
+    assert dec["planes_a"] == planes_a
+    assert dec["planes_b"] == planes_b
+    assert dec["planes_c"] == planes_c
+    assert dec["rgbs"] == rgbs
+    assert [k[0] for k in dec["keyframe_offsets"]] == [0, 15, 30]
+
+    seek_idx, seek_off = dec["keyframe_offsets"][1]
+    assert decode_from_keyframe(blob, seek_idx, seek_off, 10) == planes_a[15:25]
+    raw_v3 = 36 * FRAME_BYTES * 3
+    print(f"PASS test_v3_four_shade_roundtrip_and_seek (encoded={len(blob)}B vs raw3={raw_v3}B, ratio={len(blob)/raw_v3:.2%})")
+
+
 if __name__ == "__main__":
     test_stationary_all_zeros()
     test_solid_and_alternating_patterns()
@@ -159,4 +208,5 @@ if __name__ == "__main__":
     test_50_frame_sequence_and_seek()
     test_long_literal_boundary()
     test_v2_temporal_grayscale_roundtrip_and_seek()
+    test_v3_four_shade_roundtrip_and_seek()
     print("ALL TESTS PASSED")

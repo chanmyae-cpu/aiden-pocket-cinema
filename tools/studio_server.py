@@ -304,6 +304,25 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": str(e)}, 500)
             return
 
+        if parsed.path == "/api/ctrl":
+            try:
+                action = qs.get("action", ["toggle"])[0]
+                sec_raw = qs.get("sec", ["0"])[0]
+                port_name = pick_port(req_port)
+                with serial_lock:
+                    s = open_esp32(port_name)
+                    try:
+                        ensure_ping(s)
+                        raw = serial_cmd(s, f"AIDV_CTRL {action} {sec_raw}", "{", timeout=2.5)
+                    finally:
+                        s.close()
+                st = json.loads(raw)
+                st["port"] = port_name
+                self._send_json(st)
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, 500)
+            return
+
         if parsed.path in ("/api/play", "/api/delete", "/api/wipe"):
             try:
                 port_name = pick_port(req_port)

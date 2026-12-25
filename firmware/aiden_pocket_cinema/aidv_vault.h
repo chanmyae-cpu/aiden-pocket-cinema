@@ -12,11 +12,13 @@ extern Adafruit_NeoPixel pixel;
 extern bool neoPixelActive;
 
 // ============================================================
-// .aidv v1 Micro-Codec Constants
+// .aidv v1/v2/v3 Micro-Codec Constants
 // ============================================================
 static const uint8_t  AIDV_MAGIC[4]     = { 'A', 'I', 'D', 'V' };
 static const uint8_t  AIDV_VERSION      = 1;
 static const uint8_t  AIDV_VERSION_V2   = 2;
+static const uint8_t  AIDV_VERSION_V3   = 3;
+static const uint32_t AIDV_SUBFRAME_US  = 12500UL; // ~80 Hz sub-frame cycle at 800 kHz I2C
 static const uint16_t AIDV_WIDTH        = 128;
 static const uint16_t AIDV_HEIGHT       = 64;
 static const size_t   AIDV_FRAME_BYTES  = 1024;
@@ -24,6 +26,10 @@ static const size_t   AIDV_HEADER_SIZE  = 32;
 static const size_t   AIDV_PKT_HDR_SIZE = 6;
 static const uint8_t  AIDV_FLAG_KEY     = 0x01;
 static const uint8_t  AIDV_FLAG_RAW     = 0x02;
+
+static inline int planesForVersion(uint8_t v) {
+  return (v == AIDV_VERSION_V3) ? 3 : ((v == AIDV_VERSION_V2) ? 2 : 1);
+}
 
 static const int MAX_VAULT_CLIPS = 24;
 static const int MAX_KEYFRAMES   = 256;
@@ -34,7 +40,7 @@ struct VaultClip {
   uint32_t size;
   uint32_t frameCount;
   uint8_t fps;
-  uint8_t version; // 1 = 1-bit, 2 = 3-shade temporal grayscale
+  uint8_t version; // 1 = 1-bit, 2 = 3-shade temporal grayscale, 3 = 4-shade phase-staggered HD
   uint16_t kfInterval;
 };
 
@@ -74,7 +80,7 @@ static uint8_t playVersion = 1;
 static uint16_t playKfInterval = 15;
 static uint32_t playNextFrameUs = 0;
 static uint32_t playNextPhaseUs = 0;
-static bool playShowPlaneB = false;
+static uint8_t playPhaseIdx = 0;
 static bool playPaused = false;
 static uint8_t playSpeedMode = 0;   // 0=1.0x, 1=1.5x, 2=0.5x
 static uint8_t playVisualMode = 0;  // 0=Stealth(LED off), 1=Ambilight, 2=Invert
@@ -91,6 +97,7 @@ static uint32_t resumeFrameIdx = 0;
 // Shared codec & serial transfer buffers
 static uint8_t aidvFrameBuf[AIDV_FRAME_BYTES];
 static uint8_t aidvFrameBufB[AIDV_FRAME_BYTES];
+static uint8_t aidvFrameBufC[AIDV_FRAME_BYTES];
 static uint8_t aidvPayloadBuf[AIDV_FRAME_BYTES];
 static uint8_t aidvDiffBuf[AIDV_FRAME_BYTES];
 static uint8_t aidvLiveBuf[AIDV_FRAME_BYTES + 3];
@@ -280,7 +287,7 @@ static bool readAidvHeader(File& f, VaultClip& clip) {
   uint8_t hdr[AIDV_HEADER_SIZE];
   if (f.read(hdr, AIDV_HEADER_SIZE) != AIDV_HEADER_SIZE) return false;
   if (memcmp(hdr, AIDV_MAGIC, 4) != 0) return false;
-  if (hdr[4] != AIDV_VERSION && hdr[4] != AIDV_VERSION_V2) return false;
+  if (hdr[4] != AIDV_VERSION && hdr[4] != AIDV_VERSION_V2 && hdr[4] != AIDV_VERSION_V3) return false;
   uint16_t w = readU16LE(hdr + 6);
   uint16_t h = readU16LE(hdr + 8);
   if (w != AIDV_WIDTH || h != AIDV_HEIGHT) return false;
@@ -345,7 +352,7 @@ static void loadVaultList() {
   if (vaultScroll > vaultSelIdx) vaultScroll = vaultSelIdx;
 }
 
-// Procedural clean demo animation ("AIDEN VAULT") seeded only if vault is empty
+// Procedural clean 4-shade HD demo animation ("AIDEN HD DEMO") seeded only if vault is empty
 static void createDefaultDemoIfEmpty() {
   if (!vaultMounted || vaultClipCount > 0) return;
 
@@ -359,79 +366,132 @@ static void createDefaultDemoIfEmpty() {
   uint8_t hdr[AIDV_HEADER_SIZE];
   memset(hdr, 0, sizeof(hdr));
   memcpy(hdr, AIDV_MAGIC, 4);
-  hdr[4] = AIDV_VERSION;
+  hdr[4] = AIDV_VERSION_V3;
   hdr[5] = fps;
   writeU16LE(hdr + 6, AIDV_WIDTH);
   writeU16LE(hdr + 8, AIDV_HEIGHT);
   writeU32LE(hdr + 10, totalFrames);
   writeU16LE(hdr + 14, kfInterval);
-  strncpy((char*)(hdr + 16), "AIDEN DEMO", 15);
+  strncpy((char*)(hdr + 16), "AIDEN HD DEMO", 15);
   f.write(hdr, AIDV_HEADER_SIZE);
 
-  uint8_t prev[AIDV_FRAME_BYTES];
-  memset(prev, 0, sizeof(prev));
+  uint8_t prevA[AIDV_FRAME_BYTES];
+  uint8_t prevB[AIDV_FRAME_BYTES];
+  uint8_t prevC[AIDV_FRAME_BYTES];
+  memset(prevA, 0, sizeof(prevA));
+  memset(prevB, 0, sizeof(prevB));
+  memset(prevC, 0, sizeof(prevC));
+
+  uint8_t* planes[3] = { aidvFrameBuf, aidvFrameBufB, aidvFrameBufC };
+  uint8_t* prevs[3]  = { prevA, prevB, prevC };
 
   for (uint32_t i = 0; i < totalFrames; i++) {
     float ang = (i * 6.2831853f) / (float)totalFrames;
-    float rX = 24.0f + sinf(ang * 2.0f) * 8.0f;
-    float rY = 16.0f + cosf(ang * 2.0f) * 5.0f;
+    float lx = cosf(ang) * 0.72f;
+    float ly = -0.35f + sinf(ang * 2.0f) * 0.2f;
+    float lz = 0.65f + sinf(ang) * 0.25f;
+    float lnorm = sqrtf(lx * lx + ly * ly + lz * lz);
+    lx /= lnorm; ly /= lnorm; lz /= lnorm;
 
-    u8g2.clearBuffer();
-    u8g2.setDrawColor(1);
+    memset(aidvFrameBuf, 0, AIDV_FRAME_BYTES);
+    memset(aidvFrameBufB, 0, AIDV_FRAME_BYTES);
+    memset(aidvFrameBufC, 0, AIDV_FRAME_BYTES);
 
-    // Outer cinema frame corners
-    u8g2.drawHLine(0, 0, 12);   u8g2.drawVLine(0, 0, 10);
-    u8g2.drawHLine(116, 0, 12); u8g2.drawVLine(127, 0, 10);
-    u8g2.drawHLine(0, 63, 12);  u8g2.drawVLine(0, 54, 10);
-    u8g2.drawHLine(116, 63, 12);u8g2.drawVLine(127, 54, 10);
+    // 4-shade ray-lit floating sphere with cinema vignette & horizon glow
+    for (int y = 0; y < 64; y++) {
+      int page = y >> 3;
+      uint8_t bit = 1 << (y & 7);
+      for (int x = 0; x < 128; x++) {
+        float dx = (x - 64.0f) / 21.0f;
+        float dy = (y - 29.0f) / 21.0f;
+        float d2 = dx * dx + dy * dy;
+        float lum = 0.0f;
+        if (d2 <= 1.0f) {
+          float dz = sqrtf(1.0f - d2);
+          float diff = dx * lx + dy * ly + dz * lz;
+          if (diff < 0.0f) diff = 0.0f;
+          float rim = powf(1.0f - dz, 2.2f) * 0.48f;
+          lum = 0.14f + diff * 0.78f + rim;
+        } else {
+          // Subtle cinema orbital ring & floor reflection
+          float rx = (x - 64.0f) / 44.0f;
+          float ry = (y - 30.0f) / 11.0f;
+          float ring = fabsf(sqrtf(rx * rx + ry * ry) - 1.0f);
+          if (ring < 0.09f) {
+            lum = 0.42f + 0.35f * (1.0f - ring / 0.09f);
+          } else if (y > 46 && d2 < 3.6f) {
+            lum = (1.0f - (y - 46) / 18.0f) * 0.36f;
+          } else if ((x < 10 || x > 117) && (y < 8 || y > 55)) {
+            if (x == 2 || x == 125 || y == 2 || y == 61) lum = 0.95f;
+          }
+        }
+        int shade = 0;
+        if (lum >= 0.76f) shade = 3;
+        else if (lum >= 0.46f) shade = 2;
+        else if (lum >= 0.22f) shade = 1;
 
-    // Rotating 3D wireframe diamond
-    int px[4], py[4];
-    for (int k = 0; k < 4; k++) {
-      float a = ang + k * 1.5707963f;
-      px[k] = 64 + (int)(cosf(a) * rX * 1.45f);
-      py[k] = 28 + (int)(sinf(a) * rY * 0.85f);
-    }
-    for (int k = 0; k < 4; k++) {
-      int nk = (k + 1) % 4;
-      u8g2.drawLine(px[k], py[k], px[nk], py[nk]);
-      u8g2.drawLine(px[k], py[k], 64, 4);
-      u8g2.drawLine(px[k], py[k], 64, 52);
-    }
-
-    // Center title
-    u8g2.setFont(u8g2_font_6x10_tf);
-    int16_t tw = u8g2.getUTF8Width("AIDEN VAULT");
-    u8g2.drawStr((128 - tw) / 2, 60, "AIDEN VAULT");
-
-    const uint8_t* curr = u8g2.getBufferPtr();
-    bool isKey = (i % kfInterval == 0);
-    if (isKey) {
-      memcpy(aidvDiffBuf, curr, AIDV_FRAME_BYTES);
-    } else {
-      for (size_t b = 0; b < AIDV_FRAME_BYTES; b++) {
-        aidvDiffBuf[b] = curr[b] ^ prev[b];
+        int idx = page * 128 + x;
+        int phase = (x + y * 2) % 3;
+        if (shade == 3) {
+          aidvFrameBuf[idx] |= bit;
+          aidvFrameBufB[idx] |= bit;
+          aidvFrameBufC[idx] |= bit;
+        } else if (shade == 2) {
+          if (phase != 0) aidvFrameBuf[idx] |= bit;
+          if (phase != 1) aidvFrameBufB[idx] |= bit;
+          if (phase != 2) aidvFrameBufC[idx] |= bit;
+        } else if (shade == 1) {
+          if (phase == 0) aidvFrameBuf[idx] |= bit;
+          else if (phase == 1) aidvFrameBufB[idx] |= bit;
+          else aidvFrameBufC[idx] |= bit;
+        }
       }
     }
 
-    uint16_t plen = 0;
-    bool isRaw = encodeAidvRle(aidvDiffBuf, aidvPayloadBuf, &plen);
-    uint8_t pktHdr[AIDV_PKT_HDR_SIZE];
-    pktHdr[0] = (isKey ? AIDV_FLAG_KEY : 0) | (isRaw ? AIDV_FLAG_RAW : 0);
-    pktHdr[1] = (uint8_t)(12 + (12 * (sinf(ang) + 1.0f)) / 2.0f);         // subtle crimson/cyan pulse
-    pktHdr[2] = (uint8_t)(6 + (14 * (sinf(ang + 2.1f) + 1.0f)) / 2.0f);
-    pktHdr[3] = (uint8_t)(10 + (18 * (cosf(ang) + 1.0f)) / 2.0f);
-    writeU16LE(pktHdr + 4, plen);
-    f.write(pktHdr, AIDV_PKT_HDR_SIZE);
-    f.write(isRaw ? aidvDiffBuf : aidvPayloadBuf, plen);
+    // Crisp title overlay stamped solid white into all 3 planes
+    u8g2.clearBuffer();
+    u8g2.setDrawColor(1);
+    u8g2.setFont(u8g2_font_6x10_tf);
+    int16_t tw = u8g2.getUTF8Width("AIDEN 4-SHADE");
+    u8g2.drawStr((128 - tw) / 2, 60, "AIDEN 4-SHADE");
+    const uint8_t* txt = u8g2.getBufferPtr();
+    for (size_t b = 0; b < AIDV_FRAME_BYTES; b++) {
+      aidvFrameBuf[b]  |= txt[b];
+      aidvFrameBufB[b] |= txt[b];
+      aidvFrameBufC[b] |= txt[b];
+    }
 
-    memcpy(prev, curr, AIDV_FRAME_BYTES);
+    bool isKey = (i % kfInterval == 0);
+    uint8_t rCol = (uint8_t)(16 + (16 * (sinf(ang) + 1.0f)) / 2.0f);
+    uint8_t gCol = (uint8_t)(8 + (16 * (sinf(ang + 2.1f) + 1.0f)) / 2.0f);
+    uint8_t bCol = (uint8_t)(14 + (20 * (cosf(ang) + 1.0f)) / 2.0f);
+
+    for (int p = 0; p < 3; p++) {
+      if (isKey) {
+        memcpy(aidvDiffBuf, planes[p], AIDV_FRAME_BYTES);
+      } else {
+        for (size_t b = 0; b < AIDV_FRAME_BYTES; b++) {
+          aidvDiffBuf[b] = planes[p][b] ^ prevs[p][b];
+        }
+      }
+      uint16_t plen = 0;
+      bool isRaw = encodeAidvRle(aidvDiffBuf, aidvPayloadBuf, &plen);
+      uint8_t pktHdr[AIDV_PKT_HDR_SIZE];
+      pktHdr[0] = (isKey ? AIDV_FLAG_KEY : 0) | (isRaw ? AIDV_FLAG_RAW : 0);
+      pktHdr[1] = rCol;
+      pktHdr[2] = gCol;
+      pktHdr[3] = bCol;
+      writeU16LE(pktHdr + 4, plen);
+      f.write(pktHdr, AIDV_PKT_HDR_SIZE);
+      f.write(isRaw ? aidvDiffBuf : aidvPayloadBuf, plen);
+      memcpy(prevs[p], planes[p], AIDV_FRAME_BYTES);
+    }
   }
 
   f.flush();
   f.close();
   loadVaultList();
-  Serial.println("[VAULT] Created default /demo.aidv (75f @ 15fps)");
+  Serial.println("[VAULT] Created default 4-shade HD /demo.aidv (75f @ 15fps v3)");
 }
 
 static bool initAidvVault(AidvOnPlayCallback onPlay, AidvOnTransferDoneCallback onDone) {
@@ -508,11 +568,11 @@ static void updateVaultThumbnail() {
     return;
   }
   decodeAidvPayloadInto(thumbFrameBuf, aidvPayloadBuf, plen, flags);
-  if (thumbVersion == AIDV_VERSION_V2) {
-    // Skip plane B packet during tiny thumbnail preview
+  int extraPlanes = planesForVersion(thumbVersion) - 1;
+  for (int p = 0; p < extraPlanes; p++) {
     if (thumbFile.read(pktHdr, AIDV_PKT_HDR_SIZE) == AIDV_PKT_HDR_SIZE) {
-      uint16_t plenB = readU16LE(pktHdr + 4);
-      thumbFile.seek(thumbFile.position() + plenB);
+      uint16_t plenExtra = readU16LE(pktHdr + 4);
+      thumbFile.seek(thumbFile.position() + plenExtra);
     }
   }
   thumbFrameIdx++;
@@ -557,8 +617,9 @@ static void drawVaultScreen() {
   // Metadata under thumbnail
   const VaultClip& sel = vaultClips[vaultSelIdx];
   uint32_t durSec = sel.fps > 0 ? (sel.frameCount / sel.fps) : 0;
-  char meta[20];
-  snprintf(meta, sizeof(meta), "%luK %lus", (unsigned long)(sel.size / 1024), (unsigned long)durSec);
+  const char* fmtTag = (sel.version == AIDV_VERSION_V3) ? "4G" : ((sel.version == AIDV_VERSION_V2) ? "3G" : "1B");
+  char meta[24];
+  snprintf(meta, sizeof(meta), "%luK %lus %s", (unsigned long)(sel.size / 1024), (unsigned long)durSec, fmtTag);
   u8g2.drawStr(1, 49, meta);
 
   // Right clip list (5 visible rows)
@@ -598,7 +659,7 @@ static void buildKeyframeIndex() {
   uint32_t pos = AIDV_HEADER_SIZE;
   playFile.seek(pos);
   uint8_t pktHdr[AIDV_PKT_HDR_SIZE];
-  int planesPerFrame = (playVersion == AIDV_VERSION_V2) ? 2 : 1;
+  int planesPerFrame = planesForVersion(playVersion);
 
   for (uint32_t i = 0; i < playFrameCount; i++) {
     uint32_t frameStart = pos;
@@ -631,15 +692,17 @@ static bool seekToFrame(uint32_t targetFrame) {
   playFrameIdx = playKeyframes[kf].frameIdx;
   memset(aidvFrameBuf, 0, sizeof(aidvFrameBuf));
   memset(aidvFrameBufB, 0, sizeof(aidvFrameBufB));
+  memset(aidvFrameBufC, 0, sizeof(aidvFrameBufC));
 
-  int planesPerFrame = (playVersion == AIDV_VERSION_V2) ? 2 : 1;
+  int planesPerFrame = planesForVersion(playVersion);
   uint8_t pktHdr[AIDV_PKT_HDR_SIZE];
   while (playFrameIdx < targetFrame && playFrameIdx < playFrameCount) {
     for (int p = 0; p < planesPerFrame; p++) {
       if (playFile.read(pktHdr, AIDV_PKT_HDR_SIZE) != AIDV_PKT_HDR_SIZE) return false;
       uint16_t plen = readU16LE(pktHdr + 4);
       if (plen == 0 || plen > AIDV_FRAME_BYTES || playFile.read(aidvPayloadBuf, plen) != plen) return false;
-      decodeAidvPayloadInto(p == 0 ? aidvFrameBuf : aidvFrameBufB, aidvPayloadBuf, plen, pktHdr[0]);
+      uint8_t* dstPlane = (p == 0) ? aidvFrameBuf : ((p == 1) ? aidvFrameBufB : aidvFrameBufC);
+      decodeAidvPayloadInto(dstPlane, aidvPayloadBuf, plen, pktHdr[0]);
     }
     playFrameIdx++;
   }
@@ -675,7 +738,7 @@ static bool openPlayerClip(const char* baseName, bool allowResume) {
   playKfInterval = meta.kfInterval;
   playPaused = false;
   playActive = true;
-  playShowPlaneB = false;
+  playPhaseIdx = 0;
   playSpeedMode = 0;
   playVisualMode = 0; // Stealth LED OFF by default!
   setVaultLed(0, 0, 0);
@@ -693,11 +756,12 @@ static bool openPlayerClip(const char* baseName, bool allowResume) {
     playFrameIdx = 0;
     memset(aidvFrameBuf, 0, sizeof(aidvFrameBuf));
     memset(aidvFrameBufB, 0, sizeof(aidvFrameBufB));
+    memset(aidvFrameBufC, 0, sizeof(aidvFrameBufC));
   }
 
   uint32_t nowUs = micros();
   playNextFrameUs = nowUs;
-  playNextPhaseUs = nowUs + 18000UL;
+  playNextPhaseUs = nowUs + AIDV_SUBFRAME_US;
   playOsdUntilMs = millis() + 1500;
   Serial.print("[PLAYER] Playing ");
   Serial.print(path);
@@ -800,7 +864,9 @@ static uint32_t effectiveFrameIntervalUs() {
 
 static void renderPlayerFrame(bool drawOsd) {
   uint8_t* fb = u8g2.getBufferPtr();
-  const uint8_t* src = (playVersion == AIDV_VERSION_V2 && playShowPlaneB) ? aidvFrameBufB : aidvFrameBuf;
+  int planes = planesForVersion(playVersion);
+  uint8_t phase = (planes > 1) ? (playPhaseIdx % planes) : 0;
+  const uint8_t* src = (phase == 0) ? aidvFrameBuf : ((phase == 1) ? aidvFrameBufB : aidvFrameBufC);
   if (playVisualMode == 2) {
     for (size_t i = 0; i < AIDV_FRAME_BYTES; i++) fb[i] = ~src[i];
   } else {
@@ -824,12 +890,13 @@ static void renderPlayerFrame(bool drawOsd) {
     uint32_t totSec = playFps > 0 ? (playFrameCount / playFps) : 0;
     const char* spd = (playSpeedMode == 1) ? "1.5x" : (playSpeedMode == 2 ? "0.5x" : "1.0x");
     const char* mod = (playVisualMode == 1) ? "LED" : (playVisualMode == 2 ? "INV" : "STL");
-    char osd[38];
+    const char* fmt = (playVersion == AIDV_VERSION_V3) ? " 4G" : ((playVersion == AIDV_VERSION_V2) ? " 3G" : "");
+    char osd[40];
     snprintf(osd, sizeof(osd), "%s %02lu:%02lu/%02lu:%02lu %s %s%s",
              playPaused ? "||" : "|>",
              (unsigned long)(curSec / 60), (unsigned long)(curSec % 60),
              (unsigned long)(totSec / 60), (unsigned long)(totSec % 60),
-             spd, mod, playVersion == AIDV_VERSION_V2 ? " G" : "");
+             spd, mod, fmt);
     u8g2.drawStr(2, 60, osd);
 
     int progW = playFrameCount > 0 ? (int)((playFrameIdx * 128UL) / playFrameCount) : 0;
@@ -872,6 +939,7 @@ static void tickPlayer(bool up, bool down, bool ok, bool right) {
   }
 
   uint32_t nowUs = micros();
+  int planesPerFrame = planesForVersion(playVersion);
   if (!playPaused) {
     if ((int32_t)(nowUs - playNextFrameUs) >= 0) {
       if (playFrameIdx >= playFrameCount) {
@@ -879,11 +947,11 @@ static void tickPlayer(bool up, bool down, bool ok, bool right) {
         playFrameIdx = 0;
         memset(aidvFrameBuf, 0, sizeof(aidvFrameBuf));
         memset(aidvFrameBufB, 0, sizeof(aidvFrameBufB));
+        memset(aidvFrameBufC, 0, sizeof(aidvFrameBufC));
       }
 
       uint8_t pktHdr[AIDV_PKT_HDR_SIZE];
       bool frameOk = true;
-      int planesPerFrame = (playVersion == AIDV_VERSION_V2) ? 2 : 1;
       for (int p = 0; p < planesPerFrame; p++) {
         if (playFile.read(pktHdr, AIDV_PKT_HDR_SIZE) == AIDV_PKT_HDR_SIZE) {
           uint8_t flags = pktHdr[0];
@@ -893,8 +961,9 @@ static void tickPlayer(bool up, bool down, bool ok, bool right) {
             playLastB = pktHdr[3];
           }
           uint16_t plen = readU16LE(pktHdr + 4);
+          uint8_t* dstPlane = (p == 0) ? aidvFrameBuf : ((p == 1) ? aidvFrameBufB : aidvFrameBufC);
           if (plen > 0 && plen <= AIDV_FRAME_BYTES && playFile.read(aidvPayloadBuf, plen) == plen) {
-            decodeAidvPayloadInto(p == 0 ? aidvFrameBuf : aidvFrameBufB, aidvPayloadBuf, plen, flags);
+            decodeAidvPayloadInto(dstPlane, aidvPayloadBuf, plen, flags);
           } else {
             frameOk = false;
             break;
@@ -906,8 +975,8 @@ static void tickPlayer(bool up, bool down, bool ok, bool right) {
       }
       if (frameOk) {
         playFrameIdx++;
-        playShowPlaneB = false;
-        playNextPhaseUs = nowUs + 18000UL;
+        playPhaseIdx = 0;
+        playNextPhaseUs = nowUs + AIDV_SUBFRAME_US;
         redraw = true;
       } else {
         playFrameIdx = playFrameCount;
@@ -916,10 +985,10 @@ static void tickPlayer(bool up, bool down, bool ok, bool right) {
     }
   }
 
-  // ~55 Hz temporal 3-shade grayscale flicker between Plane A and Plane B
-  if (playVersion == AIDV_VERSION_V2 && (int32_t)(nowUs - playNextPhaseUs) >= 0) {
-    playShowPlaneB = !playShowPlaneB;
-    playNextPhaseUs = nowUs + 18000UL;
+  // ~80 Hz sub-frame cycle for v2 (3-shade) and v3 (4-shade) — stays active while paused!
+  if (planesPerFrame > 1 && (int32_t)(nowUs - playNextPhaseUs) >= 0) {
+    playPhaseIdx = (uint8_t)((playPhaseIdx + 1) % planesPerFrame);
+    playNextPhaseUs = nowUs + AIDV_SUBFRAME_US;
     redraw = true;
   }
 
@@ -1108,6 +1177,15 @@ static void handleAidvSerial() {
   }
 
   if (strcmp(line, "AIDV_STATE") == 0) {
+    Serial.println(getPlayStateJson());
+    return;
+  }
+
+  if (strncmp(line, "AIDV_CTRL ", 10) == 0) {
+    char act[24] = "";
+    float sec = 0.0f;
+    sscanf(line + 10, "%23s %f", act, &sec);
+    remotePlayCtrl(String(act), sec);
     Serial.println(getPlayStateJson());
     return;
   }
